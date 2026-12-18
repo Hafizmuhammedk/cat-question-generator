@@ -37,6 +37,7 @@ def main() -> None:
     memory_bytes = int(sys.argv[3]) * 1024 * 1024
     code = sys.stdin.read()
 
+    _disable_sympy_string_eval()
     _limit_resources(cpu_seconds, memory_bytes)
     namespace = {"__builtins__": _safe_builtins(allowed), "__name__": "__solution__"}
 
@@ -48,6 +49,28 @@ def main() -> None:
         _emit({"ok": False, "error": f"{type(exc).__name__}: {exc}"[:500]})
         return
     _emit({"ok": True, "value": value})
+
+
+def _disable_sympy_string_eval() -> None:
+    """Make sympy refuse to parse strings or compile functions.
+
+    Many sympy functions accept a string and pass it to sympify, which ends in
+    eval() with real builtins (sympy.S("..."), sympy.solve("...")). sympify imports
+    parse_expr at call time, so replacing it here covers every one of those paths.
+    """
+    import sympy.parsing
+    import sympy.parsing.sympy_parser as parser
+    import sympy.utilities.lambdify as lambdify_module
+
+    def refuse(*_args, **_kwargs):
+        raise RuntimeError("sympy string parsing and lambdify are disabled in the sandbox")
+
+    parser.parse_expr = refuse
+    parser.eval_expr = refuse
+    sympy.parsing.parse_expr = refuse
+    sympy.parse_expr = refuse
+    lambdify_module.lambdify = refuse
+    sympy.lambdify = refuse
 
 
 def _limit_resources(cpu_seconds: int, memory_bytes: int) -> None:

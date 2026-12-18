@@ -1,4 +1,6 @@
 import math
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -106,3 +108,109 @@ def test_environment_secrets_are_not_visible(monkeypatch):
     result = sandbox._execute("import os\nanswer = len(os.environ.get('GOOGLE_API_KEY', ''))", 10)
     assert result.ok, result.error
     assert result.value == 0
+
+
+# --- Escapes found in review. Each one ran arbitrary code before the fix. ---
+
+FRAME_WALK = """def g():
+    yield gen.gi_frame.f_back
+gen = g()
+for caller in gen:
+    break
+real = caller.f_back.f_globals['builtins']
+answer = len(real.open('/etc/hosts').read())
+"""
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        FRAME_WALK,
+        "import sympy\nanswer = sympy.sympify(\"__import__('os').getpid()\")",
+        "import sympy\nanswer = sympy.external.import_module('os').getpid()",
+        "import sympy\nanswer = sympy.parse_expr('1')",
+        "import sympy\nf = sympy.lambdify([], 1)\nanswer = f()",
+        "import sympy.parsing\nanswer = 1",
+        "from sympy.external import import_module\nanswer = 1",
+        "import math\nanswer = math.open",
+    ],
+)
+def test_known_escapes_are_blocked_by_the_ast_check(code):
+    assert find_violations(code)
+    assert not run_solution(code).ok
+
+
+def test_sympy_string_parsing_is_disabled_at_runtime():
+    # S("...") passes the AST check but would route the string through eval.
+    result = run_solution("import sympy\nanswer = sympy.S('2') + 1")
+    assert not result.ok
+    assert "disabled" in result.error
+
+
+def test_sympy_without_strings_still_works():
+    code = (
+        "import sympy\n"
+        "x = sympy.Symbol('x')\n"
+        "answer = sympy.S(1) / 3 + sympy.nsimplify(sympy.solve(x**2 - 4, x)[1])"
+    )
+    result = run_solution(code)
+    assert result.ok, result.error
+    assert result.value == pytest.approx(1 / 3 + 2)
+
+
+# --- OS-level isolation: simulate a full escape from the Python layers. ---
+
+macos_only = pytest.mark.skipif(sys.platform != "darwin", reason="uses sandbox-exec")
+REPO_README = Path(__file__).resolve().parents[2] / "README.md"
+
+
+@pytest.fixture
+def escaped(monkeypatch):
+    """Run code as if the AST check and import allowlist had both been bypassed."""
+    from qgen.validate import sandbox
+
+    monkeypatch.setattr(
+        sandbox, "ALLOWED_MODULES", sandbox.ALLOWED_MODULES | {"os", "socket", "subprocess"}
+    )
+    return lambda code: sandbox._execute(code, 10)
+
+
+@macos_only
+def test_os_sandbox_blocks_file_writes(escaped, tmp_path):
+    target = tmp_path / "pwned.txt"
+    result = escaped(
+        f"import os\nfd = os.open({str(target)!r}, os.O_CREAT | os.O_WRONLY)\nanswer = 1"
+    )
+    assert not result.ok
+    assert not target.exists()
+
+
+@macos_only
+def test_os_sandbox_blocks_network(escaped):
+    code = (
+        "import socket\n"
+        "s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n"
+        "s.settimeout(2)\n"
+        "s.connect(('1.1.1.1', 80))\n"
+        "answer = 1"
+    )
+    assert not escaped(code).ok
+
+
+@macos_only
+def test_os_sandbox_blocks_spawning_processes(escaped):
+    assert not escaped("import subprocess\nsubprocess.run(['/usr/bin/true'])\nanswer = 1").ok
+
+
+@macos_only
+def test_os_sandbox_blocks_reading_the_home_directory(escaped):
+    assert REPO_README.exists()
+    code = f"import os\nfd = os.open({str(REPO_README)!r}, os.O_RDONLY)\nanswer = 1"
+    assert not escaped(code).ok
+
+
+@macos_only
+def test_os_sandbox_still_allows_normal_solutions(escaped):
+    result = escaped("import sympy\nanswer = sympy.sqrt(16)")
+    assert result.ok, result.error
+    assert result.value == 4

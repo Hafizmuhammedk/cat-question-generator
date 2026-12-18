@@ -1,21 +1,28 @@
 """Run LLM-written solution code to get an independent value for the answer.
 
-The code is untrusted, so there are three layers:
+The code is untrusted. A prompt injection in the reference corpus could make the
+generator emit hostile code, so it goes through four layers:
 
-1. An AST allowlist rejects imports outside a few math modules, dunder access,
-   and builtins like open/eval/getattr before anything runs.
-2. The code runs in a separate `python -I` process with an empty environment,
-   so API keys in our env are not visible even if layer 1 is bypassed.
-3. That process has a CPU rlimit, a wall-clock timeout, and a memory watchdog
-   in this (parent) process that kills it past MEMORY_LIMIT_MB of RSS.
+1. An AST check: imports only from a short list of math modules (exact names,
+   no submodules), and no names or attributes that reach interpreter internals
+   (dunders, frame/code objects, open/eval/getattr, sympy's string parser and
+   module loaders).
+2. A harness process (`python -I`) with an empty environment, restricted
+   builtins, and sympy's string parser and lambdify switched off.
+3. On macOS, the OS sandbox (`sandbox-exec`): no network, no file writes, no
+   new processes, and no reading files under the home directory except the venv.
+4. A CPU rlimit, a wall-clock timeout, and a memory watchdog in this process.
 
-This is a prototype-grade sandbox. Pure-Python sandboxes have a long history of
-escapes; in production I'd run this inside a container with no network (gVisor,
-Firecracker or a locked-down job runner).
+Layers 1 and 2 are speed bumps; in-process Python sandboxes are known to be
+escapable, and code review found three escapes in my first version. Layer 3
+is the real boundary. On Linux there is no layer 3 here; run the
+pipeline in a container with no network instead (see the README).
 """
 
 import ast
 import json
+import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -28,8 +35,9 @@ import psutil
 ALLOWED_MODULES = frozenset(
     {"math", "fractions", "itertools", "functools", "statistics", "decimal", "sympy"}
 )
-BLOCKED_NAMES = frozenset(
+BLOCKED_IDENTIFIERS = frozenset(
     {
+        # builtins that read files, evaluate strings or reach objects by name
         "open",
         "exec",
         "eval",
@@ -49,14 +57,42 @@ BLOCKED_NAMES = frozenset(
         "help",
         "exit",
         "quit",
+        "format",
+        "format_map",
+        # sympy entry points that run strings through eval/exec or load modules
+        "sympify",
+        "parse_expr",
+        "lambdify",
+        "import_module",
+        "external",
+        "utilities",
+        "parsing",
+        "testing",
+        "interactive",
+        "printing",
+        "plotting",
+        "codegen",
+        # module-level escape hatches
+        "builtins",
+        "modules",
+        "system",
+        "popen",
+        "environ",
     }
 )
+# Frame, code, generator, coroutine, traceback and function internals. None of
+# them start with "_", and walking gi_frame -> f_back -> f_globals reached
+# the harness's real builtins in my first version.
+_INTROSPECTION = re.compile(r"^(?:f|co|gi|cr|ag|tb|func)_")
+
 MAX_CODE_CHARS = 5_000
 DEFAULT_TIMEOUT_S = 10.0
 MEMORY_LIMIT_MB = 512
 WATCH_INTERVAL_S = 0.02
 
 _HARNESS = Path(__file__).with_name("_sandbox_harness.py")
+_SANDBOX_EXEC = shutil.which("sandbox-exec") if sys.platform == "darwin" else None
+OS_SANDBOX = "macos-seatbelt" if _SANDBOX_EXEC else "none"
 
 
 @dataclass(frozen=True)
@@ -89,20 +125,24 @@ def run_solution(code: str, timeout_s: float = DEFAULT_TIMEOUT_S) -> SandboxResu
 
 def _node_violation(node: ast.AST) -> str | None:
     if isinstance(node, ast.Import):
-        bad = [a.name for a in node.names if a.name.split(".")[0] not in ALLOWED_MODULES]
+        bad = [alias.name for alias in node.names if alias.name not in ALLOWED_MODULES]
         return f"import of {', '.join(bad)} is not allowed" if bad else None
     if isinstance(node, ast.ImportFrom):
-        root = (node.module or "").split(".")[0]
-        if node.level or root not in ALLOWED_MODULES:
+        if node.level or node.module not in ALLOWED_MODULES:
             return f"import from {node.module or '.'} is not allowed"
-        return None
-    if isinstance(node, ast.Name) and (node.id in BLOCKED_NAMES or node.id.startswith("__")):
+        bad = [alias.name for alias in node.names if _blocked_identifier(alias.name)]
+        return f"import of {', '.join(bad)} is not allowed" if bad else None
+    if isinstance(node, ast.Name) and _blocked_identifier(node.id):
         return f"use of `{node.id}` is not allowed"
-    if isinstance(node, ast.Attribute) and node.attr.startswith("_"):
+    if isinstance(node, ast.Attribute) and _blocked_identifier(node.attr):
         return f"access to `.{node.attr}` is not allowed"
     if isinstance(node, ast.ClassDef):
         return "class definitions are not allowed"
     return None
+
+
+def _blocked_identifier(name: str) -> bool:
+    return name.startswith("_") or name in BLOCKED_IDENTIFIERS or bool(_INTROSPECTION.match(name))
 
 
 def _assigns_answer(tree: ast.Module) -> bool:
@@ -118,8 +158,8 @@ def _assigns_answer(tree: ast.Module) -> bool:
     return False
 
 
-def _execute(code: str, timeout_s: float) -> SandboxResult:
-    command = [
+def _command(timeout_s: float) -> list[str]:
+    python = [
         sys.executable,
         "-I",
         str(_HARNESS),
@@ -127,13 +167,51 @@ def _execute(code: str, timeout_s: float) -> SandboxResult:
         str(max(1, int(timeout_s))),
         str(MEMORY_LIMIT_MB),
     ]
+    if _SANDBOX_EXEC is None:
+        return python
+    return [_SANDBOX_EXEC, "-p", _seatbelt_profile(), *python]
+
+
+def _seatbelt_profile() -> str:
+    """macOS sandbox profile: deny network, writes, child processes, home reads.
+
+    File *metadata* stays readable so Python can resolve the venv path; only
+    file contents under the home directory are blocked.
+    """
+    home = Path.home().resolve()
+    readable = [
+        Path(sys.prefix).resolve(),  # the venv: site-packages, pyvenv.cfg
+        Path(sys.base_prefix).resolve(),  # the Python install itself
+    ]
+    # The venv's python is a stub; on framework builds (Homebrew, python.org) it
+    # re-execs Python.app inside the install, so that subtree must be executable.
+    executables = [f'(literal "{sys.executable}")', f'(subpath "{readable[1]}")']
+
+    allow_reads = " ".join(f'(subpath "{path}")' for path in readable)
+    allow_exec = " ".join(executables)
+    return f"""
+(version 1)
+(allow default)
+(deny network*)
+(deny file-write*)
+(allow file-write-data (literal "/dev/null"))
+(deny process-fork)
+(deny process-exec*)
+(allow process-exec {allow_exec})
+(deny file-read-data (subpath "{home}"))
+(allow file-read-data {allow_reads} (literal "{_HARNESS.resolve()}"))
+"""
+
+
+def _execute(code: str, timeout_s: float) -> SandboxResult:
     process = subprocess.Popen(
-        command,
+        _command(timeout_s),
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         text=True,
         env={},  # nothing from our environment (API keys) reaches the child
+        cwd="/",
     )
     try:
         # Code is capped at 5k chars, well under the pipe buffer, so this can't block.
