@@ -4,6 +4,19 @@ This is a prototype that writes CAT-style Quantitative Aptitude questions with a
 
 Work in progress. I fill in this README as the pieces land.
 
+## What's built so far
+
+The validation core, which needs no LLM:
+
+- **Structural checks** (`qgen/validate/structural.py`): four distinct options, a valid key, numeric TITA answers, and catch-all options like "none of these". Options are compared as numbers too, so "0.5" and "1/2" count as duplicates.
+- **Solution sandbox** (`qgen/validate/sandbox.py`): every generated question comes with Python that computes its answer. I run that code to get a value that doesn't depend on the model's own claim. The code is untrusted, so it goes through an AST allowlist, then a separate process with no environment variables, a CPU limit, a timeout and a memory watchdog.
+- **Decision policy** (`qgen/validate/aggregate.py`): any hard failure rejects, any warning sends the item to a human, and a check that didn't run also goes to a human. It's plain code on purpose, so every decision can be explained.
+
+Two things I found while testing the sandbox are worth recording:
+
+- macOS ignores `RLIMIT_AS`, so the memory limit I first wrote did nothing there, and a `[0] * 10**10` allocation ran until the timeout. A watchdog in the parent process now kills the child as soon as it passes 512 MB.
+- The regex that strips units from option text ("12 km/h") could backtrack exponentially on crafted input. Option text comes from the LLM, so that counts as a real denial-of-service risk. It's fixed with possessive quantifiers and a length cap.
+
 ## Setup
 
 You need Python 3.12. Several dependencies don't publish wheels for newer Pythons yet.
