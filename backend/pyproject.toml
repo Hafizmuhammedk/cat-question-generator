@@ -32,3 +32,8 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
+
+[tool.coverage.run]
+# The harness runs in a child process, so coverage can't see it. It is still
+# exercised end to end by tests/test_sandbox.py.
+omit = ["qgen/validate/_sandbox_harness.py"]
