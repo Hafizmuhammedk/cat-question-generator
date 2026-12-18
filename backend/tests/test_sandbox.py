@@ -252,3 +252,44 @@ def test_unsandboxed_run_needs_explicit_opt_in(monkeypatch):
     monkeypatch.setenv("QGEN_ALLOW_UNSANDBOXED", "1")
     result = run_solution("answer = 1")
     assert result.ok, result.error
+
+
+# --- Attribute allowlist: anything not explicitly listed is blocked. ---
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import sympy\nanswer = sympy.core",
+        "import sympy\nm = sympy.inspect\nanswer = 1",
+        "import sympy\nanswer = sympy.getmembers",
+        "import sympy\nanswer = len(sympy.Symbol('x').getattr_static)",
+        "from sympy import core\nanswer = 1",
+        "answer = len(b'__class__')",
+        "x = 'a'\nanswer = len(f'{x}')",
+    ],
+)
+def test_anything_outside_the_allowlist_is_blocked(code):
+    assert find_violations(code)
+
+
+def test_typical_quant_solutions_pass_the_allowlist():
+    code = """
+import math
+from fractions import Fraction
+from itertools import combinations
+import sympy
+
+x, y = sympy.symbols('x y')
+roots = sympy.solve(sympy.Eq(x**2 - 5*x + 6, 0), x)
+ways = len(list(combinations(range(5), 2)))
+share = Fraction(3, 4) * 40
+values = []
+values.append(math.comb(5, 2))
+total = sympy.nsimplify(max(roots)).evalf()
+answer = float(total) + ways + float(share) + values[0] + math.sqrt(16)
+"""
+    assert find_violations(code) == []
+    result = run_solution(code)
+    assert result.ok, result.error
+    assert result.value == pytest.approx(3 + 10 + 30 + 10 + 4)

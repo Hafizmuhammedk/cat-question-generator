@@ -10,7 +10,7 @@ The validation core, which needs no LLM:
 
 - **Structural checks** (`qgen/validate/structural.py`): four distinct options, a valid key, numeric TITA answers, and catch-all options like "none of these". Options are compared as numbers too, so "0.5" and "1/2" count as duplicates.
 - **Solution sandbox** (`qgen/validate/sandbox.py`): every generated question comes with Python that computes its answer. I run that code to get a value that doesn't depend on the model's own claim. The code is untrusted, so it passes through four layers:
-  1. an AST check
+  1. an AST check that only allows attributes from an explicit list (`sandbox_policy.py`)
   2. a separate harness process with restricted builtins, no environment variables, and sympy's string parser switched off
   3. on macOS, the OS sandbox (`sandbox-exec`, deny by default): no network, no file writes, no child processes, no system services, no reading your home folder
   4. CPU, time and memory limits

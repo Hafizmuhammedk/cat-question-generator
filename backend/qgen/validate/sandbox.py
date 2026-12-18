@@ -4,9 +4,8 @@ The code is untrusted. A prompt injection in the reference corpus could make the
 generator emit hostile code, so it goes through four layers:
 
 1. An AST check: imports only from a short list of math modules (exact names,
-   no submodules), and no names or attributes that reach interpreter internals
-   (dunders, frame/code objects, open/eval/getattr, sympy's string parser and
-   module loaders).
+   no submodules); attribute access only to names on an explicit allowlist
+   (sandbox_policy.py); no dunder names or strings, f-strings or bytes.
 2. A harness process (`python -I`) with an empty environment, restricted
    builtins, and sympy's string parser and lambdify switched off.
 3. On macOS, the OS sandbox (`sandbox-exec`) with a deny-by-default profile:
@@ -24,7 +23,6 @@ QGEN_ALLOW_UNSANDBOXED=1 there.
 import ast
 import json
 import os
-import re
 import shutil
 import signal
 import subprocess
@@ -35,65 +33,11 @@ from pathlib import Path
 
 import psutil
 
-ALLOWED_MODULES = frozenset(
-    {"math", "fractions", "itertools", "functools", "statistics", "decimal", "sympy"}
+from qgen.validate.sandbox_policy import (
+    ALLOWED_ATTRIBUTES,
+    ALLOWED_MODULES,
+    BLOCKED_NAMES,
 )
-BLOCKED_IDENTIFIERS = frozenset(
-    {
-        # builtins that read files, evaluate strings or reach objects by name
-        "open",
-        "exec",
-        "eval",
-        "compile",
-        "input",
-        "breakpoint",
-        "globals",
-        "locals",
-        "vars",
-        "getattr",
-        "setattr",
-        "delattr",
-        "type",
-        "object",
-        "super",
-        "memoryview",
-        "help",
-        "exit",
-        "quit",
-        "format",
-        "format_map",
-        # sympy entry points that run strings through eval/exec or load modules
-        "sympify",
-        "parse_expr",
-        "lambdify",
-        "import_module",
-        "external",
-        "utilities",
-        "parsing",
-        "testing",
-        "interactive",
-        "printing",
-        "plotting",
-        "codegen",
-        # module-level escape hatches, and modules reachable as attributes of
-        # allowed ones (sympy.mpmath, x.operator.attrgetter, ...)
-        "builtins",
-        "modules",
-        "system",
-        "popen",
-        "environ",
-        "sys",
-        "os",
-        "operator",
-        "attrgetter",
-        "methodcaller",
-        "mpmath",
-    }
-)
-# Frame, code, generator, coroutine, traceback and function internals. None of
-# them start with "_", and walking gi_frame -> f_back -> f_globals reached
-# the harness's real builtins in my first version.
-_INTROSPECTION = re.compile(r"^(?:f|co|gi|cr|ag|tb|func)_")
 
 MAX_CODE_CHARS = 5_000
 DEFAULT_TIMEOUT_S = 10.0
@@ -142,14 +86,18 @@ def _node_violation(node: ast.AST) -> str | None:
     if isinstance(node, ast.ImportFrom):
         if node.level or node.module not in ALLOWED_MODULES:
             return f"import from {node.module or '.'} is not allowed"
-        bad = [alias.name for alias in node.names if _blocked_identifier(alias.name)]
+        bad = [alias.name for alias in node.names if alias.name not in ALLOWED_ATTRIBUTES]
         return f"import of {', '.join(bad)} is not allowed" if bad else None
-    if isinstance(node, ast.Name) and _blocked_identifier(node.id):
+    if isinstance(node, ast.Name) and _blocked_name(node.id):
         return f"use of `{node.id}` is not allowed"
-    if isinstance(node, ast.Attribute) and _blocked_identifier(node.attr):
+    if isinstance(node, ast.Attribute) and node.attr not in ALLOWED_ATTRIBUTES:
         return f"access to `.{node.attr}` is not allowed"
     if isinstance(node, ast.ClassDef):
         return "class definitions are not allowed"
+    if isinstance(node, ast.JoinedStr):
+        return "f-strings are not allowed"
+    if isinstance(node, ast.Constant) and isinstance(node.value, bytes):
+        return "bytes literals are not allowed"
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         # Strings like "__class__" only matter when something looks them up by
         # name (attrgetter, getattr, format); no quant solution needs them.
@@ -158,8 +106,10 @@ def _node_violation(node: ast.AST) -> str | None:
     return None
 
 
-def _blocked_identifier(name: str) -> bool:
-    return name.startswith("_") or name in BLOCKED_IDENTIFIERS or bool(_INTROSPECTION.match(name))
+def _blocked_name(name: str) -> bool:
+    # Plain names are the solution's own variables plus the harness's builtins,
+    # which are already an allowlist; this only rejects the obvious ones early.
+    return name.startswith("_") or name in BLOCKED_NAMES
 
 
 def _assigns_answer(tree: ast.Module) -> bool:
