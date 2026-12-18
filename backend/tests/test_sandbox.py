@@ -214,3 +214,41 @@ def test_os_sandbox_still_allows_normal_solutions(escaped):
     result = escaped("import sympy\nanswer = sympy.sqrt(16)")
     assert result.ok, result.error
     assert result.value == 4
+
+
+@macos_only
+def test_os_sandbox_denies_by_default(escaped):
+    # /etc/passwd is outside the home directory, so only a deny-by-default
+    # profile blocks it. An allow-default profile let it through.
+    assert not escaped("import os\nfd = os.open('/etc/passwd', os.O_RDONLY)\nanswer = 1").ok
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import functools\nanswer = functools.reduce(lambda a, b: a, ['__class__'], 1)",
+        "import sympy\nanswer = sympy.mpmath",
+        "import math\nanswer = math.operator",
+    ],
+)
+def test_dunder_strings_and_extra_modules_are_blocked(code):
+    assert find_violations(code)
+
+
+def test_refuses_to_run_without_an_os_sandbox(monkeypatch):
+    from qgen.validate import sandbox
+
+    monkeypatch.setattr(sandbox, "_SANDBOX_EXEC", None)
+    monkeypatch.delenv("QGEN_ALLOW_UNSANDBOXED", raising=False)
+    result = run_solution("answer = 1")
+    assert not result.ok
+    assert result.error.startswith("refused")
+
+
+def test_unsandboxed_run_needs_explicit_opt_in(monkeypatch):
+    from qgen.validate import sandbox
+
+    monkeypatch.setattr(sandbox, "_SANDBOX_EXEC", None)
+    monkeypatch.setenv("QGEN_ALLOW_UNSANDBOXED", "1")
+    result = run_solution("answer = 1")
+    assert result.ok, result.error

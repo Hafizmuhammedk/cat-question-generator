@@ -9,18 +9,21 @@ generator emit hostile code, so it goes through four layers:
    module loaders).
 2. A harness process (`python -I`) with an empty environment, restricted
    builtins, and sympy's string parser and lambdify switched off.
-3. On macOS, the OS sandbox (`sandbox-exec`): no network, no file writes, no
-   new processes, and no reading files under the home directory except the venv.
+3. On macOS, the OS sandbox (`sandbox-exec`) with a deny-by-default profile:
+   no network, no file writes, no new processes, no system service lookups,
+   and no reading files under the home directory except the venv.
 4. A CPU rlimit, a wall-clock timeout, and a memory watchdog in this process.
 
 Layers 1 and 2 are speed bumps; in-process Python sandboxes are known to be
 escapable, and code review found three escapes in my first version. Layer 3
-is the real boundary. On Linux there is no layer 3 here; run the
-pipeline in a container with no network instead (see the README).
+is the real boundary, so without it the code does not run (fail closed). On
+Linux, run the pipeline in a container with no network and set
+QGEN_ALLOW_UNSANDBOXED=1 there.
 """
 
 import ast
 import json
+import os
 import re
 import shutil
 import signal
@@ -72,12 +75,19 @@ BLOCKED_IDENTIFIERS = frozenset(
         "printing",
         "plotting",
         "codegen",
-        # module-level escape hatches
+        # module-level escape hatches, and modules reachable as attributes of
+        # allowed ones (sympy.mpmath, x.operator.attrgetter, ...)
         "builtins",
         "modules",
         "system",
         "popen",
         "environ",
+        "sys",
+        "os",
+        "operator",
+        "attrgetter",
+        "methodcaller",
+        "mpmath",
     }
 )
 # Frame, code, generator, coroutine, traceback and function internals. None of
@@ -92,7 +102,9 @@ WATCH_INTERVAL_S = 0.02
 
 _HARNESS = Path(__file__).with_name("_sandbox_harness.py")
 _SANDBOX_EXEC = shutil.which("sandbox-exec") if sys.platform == "darwin" else None
-OS_SANDBOX = "macos-seatbelt" if _SANDBOX_EXEC else "none"
+# Without an OS sandbox we refuse to run solutions (fail closed) unless this is
+# set, which should only happen inside a container that already isolates us.
+ALLOW_UNSANDBOXED_ENV = "QGEN_ALLOW_UNSANDBOXED"
 
 
 @dataclass(frozen=True)
@@ -138,6 +150,11 @@ def _node_violation(node: ast.AST) -> str | None:
         return f"access to `.{node.attr}` is not allowed"
     if isinstance(node, ast.ClassDef):
         return "class definitions are not allowed"
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        # Strings like "__class__" only matter when something looks them up by
+        # name (attrgetter, getattr, format); no quant solution needs them.
+        if node.value.startswith("_") or "__" in node.value:
+            return f"string {node.value[:30]!r} is not allowed"
     return None
 
 
@@ -173,37 +190,60 @@ def _command(timeout_s: float) -> list[str]:
 
 
 def _seatbelt_profile() -> str:
-    """macOS sandbox profile: deny network, writes, child processes, home reads.
+    """macOS sandbox profile: deny everything, then allow what Python needs to run.
 
-    File *metadata* stays readable so Python can resolve the venv path; only
-    file contents under the home directory are blocked.
+    I found the allow-list by running the harness under (deny default) and reading
+    the sandbox denials from the system log. Still denied on purpose: network,
+    any file write, new processes, mach service lookups (which would let it
+    talk to system daemons or send Apple Events), and reading /etc/passwd or
+    anything in the home directory except the venv.
     """
-    home = Path.home().resolve()
+    base = Path(sys.base_prefix).resolve()
     readable = [
         Path(sys.prefix).resolve(),  # the venv: site-packages, pyvenv.cfg
-        Path(sys.base_prefix).resolve(),  # the Python install itself
+        base,  # the Python install itself
+        *_homebrew_dirs(base),  # shared libraries such as libmpdec for `decimal`
+        Path("/usr/lib"),
+        Path("/System"),
+        Path("/usr/share/locale"),
+        Path("/private/var/db/timezone"),
     ]
-    # The venv's python is a stub; on framework builds (Homebrew, python.org) it
-    # re-execs Python.app inside the install, so that subtree must be executable.
-    executables = [f'(literal "{sys.executable}")', f'(subpath "{readable[1]}")']
-
     allow_reads = " ".join(f'(subpath "{path}")' for path in readable)
-    allow_exec = " ".join(executables)
     return f"""
 (version 1)
-(allow default)
-(deny network*)
-(deny file-write*)
+(deny default)
+(allow process-exec (literal "{sys.executable}") (subpath "{base}"))
+(allow file-read-metadata)
+(allow file-read-xattr (subpath "{base}"))
+(allow file-read* {allow_reads} (literal "{_HARNESS.resolve()}") (literal "/dev/null")
+    (literal "/dev/urandom"))
+(allow file-read-data (literal "/"))
 (allow file-write-data (literal "/dev/null"))
-(deny process-fork)
-(deny process-exec*)
-(allow process-exec {allow_exec})
-(deny file-read-data (subpath "{home}"))
-(allow file-read-data {allow_reads} (literal "{_HARNESS.resolve()}"))
+(allow sysctl-read)
 """
 
 
+def _homebrew_dirs(base: Path) -> list[Path]:
+    """Homebrew links Python's extension modules against libs under its prefix.
+
+    The venv's python is a stub that re-execs Python.app inside `base`, and
+    extensions like _decimal load libmpdec from /opt/homebrew/opt -> Cellar.
+    """
+    if "Cellar" not in base.parts:
+        return []
+    prefix = Path(*base.parts[: base.parts.index("Cellar")])
+    return [prefix / "Cellar", prefix / "opt"]
+
+
 def _execute(code: str, timeout_s: float) -> SandboxResult:
+    if _SANDBOX_EXEC is None and os.environ.get(ALLOW_UNSANDBOXED_ENV) != "1":
+        return SandboxResult(
+            ok=False,
+            error=(
+                "refused: no OS sandbox on this platform. Set "
+                f"{ALLOW_UNSANDBOXED_ENV}=1 only inside a container with no network."
+            ),
+        )
     process = subprocess.Popen(
         _command(timeout_s),
         stdin=subprocess.PIPE,
