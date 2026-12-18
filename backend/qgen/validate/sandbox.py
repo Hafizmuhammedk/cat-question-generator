@@ -36,6 +36,7 @@ import psutil
 from qgen.validate.sandbox_policy import (
     ALLOWED_ATTRIBUTES,
     ALLOWED_MODULES,
+    ALLOWED_NODES,
     BLOCKED_NAMES,
 )
 
@@ -80,6 +81,8 @@ def run_solution(code: str, timeout_s: float = DEFAULT_TIMEOUT_S) -> SandboxResu
 
 
 def _node_violation(node: ast.AST) -> str | None:
+    if not isinstance(node, ALLOWED_NODES):
+        return f"syntax `{type(node).__name__}` is not allowed"
     if isinstance(node, ast.Import):
         bad = [alias.name for alias in node.names if alias.name not in ALLOWED_MODULES]
         return f"import of {', '.join(bad)} is not allowed" if bad else None
@@ -92,10 +95,6 @@ def _node_violation(node: ast.AST) -> str | None:
         return f"use of `{node.id}` is not allowed"
     if isinstance(node, ast.Attribute) and node.attr not in ALLOWED_ATTRIBUTES:
         return f"access to `.{node.attr}` is not allowed"
-    if isinstance(node, ast.ClassDef):
-        return "class definitions are not allowed"
-    if isinstance(node, ast.JoinedStr):
-        return "f-strings are not allowed"
     if isinstance(node, ast.Constant) and isinstance(node.value, bytes):
         return "bytes literals are not allowed"
     if isinstance(node, ast.Constant) and isinstance(node.value, str):

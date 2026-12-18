@@ -55,22 +55,32 @@ def _disable_sympy_string_eval() -> None:
     """Make sympy refuse to parse strings or compile functions.
 
     Many sympy functions accept a string and pass it to sympify, which ends in
-    eval() with real builtins (sympy.S("..."), sympy.solve("...")). sympify imports
-    parse_expr at call time, so replacing it here covers every one of those paths.
+    eval() with real builtins (sympy.S("..."), sympy.solve("...")), and several
+    reach lambdify, which exec()s generated source. Sympy modules import these by
+    name (`from ... import lambdify`), so each holds its own reference: ten of
+    them for lambdify. Replacing the function on every loaded sympy module that
+    holds the original catches all of them; anything imported later picks up
+    the replacement from the patched source module.
     """
-    import sympy.parsing
-    import sympy.parsing.sympy_parser as parser
-    import sympy.utilities.lambdify as lambdify_module
+    import sympy.parsing.sympy_parser  # noqa: F401  (make sure it's loaded)
+    import sympy.utilities.lambdify  # noqa: F401
+
+    parser = sys.modules["sympy.parsing.sympy_parser"]
+    originals = {
+        "parse_expr": parser.parse_expr,
+        "eval_expr": parser.eval_expr,
+        "lambdify": sys.modules["sympy.utilities.lambdify"].lambdify,
+    }
 
     def refuse(*_args, **_kwargs):
         raise RuntimeError("sympy string parsing and lambdify are disabled in the sandbox")
 
-    parser.parse_expr = refuse
-    parser.eval_expr = refuse
-    sympy.parsing.parse_expr = refuse
-    sympy.parse_expr = refuse
-    lambdify_module.lambdify = refuse
-    sympy.lambdify = refuse
+    for name, module in list(sys.modules.items()):
+        if module is None or not (name == "sympy" or name.startswith("sympy.")):
+            continue
+        for attr, original in originals.items():
+            if getattr(module, attr, None) is original:
+                setattr(module, attr, refuse)
 
 
 def _limit_resources(cpu_seconds: int, memory_bytes: int) -> None:

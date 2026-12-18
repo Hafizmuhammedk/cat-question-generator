@@ -293,3 +293,32 @@ answer = float(total) + ways + float(share) + values[0] + math.sqrt(16)
     result = run_solution(code)
     assert result.ok, result.error
     assert result.value == pytest.approx(3 + 10 + 30 + 10 + 4)
+
+
+# --- Syntax allowlist and indirect routes to lambdify. ---
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "match 5:\n    case int(real=r):\n        pass\nanswer = 1",
+        "with x as y:\n    pass\nanswer = 1",
+        "def g():\n    yield 1\nanswer = 1",
+        "answer = (n := 5)",
+        "global q\nanswer = 1",
+        "import sympy\nx = sympy.Symbol('x')\nanswer = sympy.nsolve(x - 2, 1)",
+    ],
+)
+def test_syntax_and_functions_outside_the_allowlist_are_blocked(code):
+    assert find_violations(code)
+
+
+def test_lambdify_is_disabled_everywhere_sympy_imported_it():
+    # nsolve reaches lambdify through sympy.solvers' own import of it, which a
+    # name-based patch on sympy.lambdify alone did not cover.
+    from qgen.validate import sandbox
+
+    code = "import sympy\nx = sympy.Symbol('x')\nanswer = sympy.nsolve(x - 2, 1)"
+    result = sandbox._execute(code, 10)
+    assert not result.ok
+    assert "disabled" in result.error
