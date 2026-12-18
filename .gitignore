@@ -1,0 +1,24 @@
+# secrets
+.env
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+.ruff_cache/
+
+# local runtime data (rebuilt by `qgen ingest` / `qgen generate`)
+backend/var/
+
+# frontend
+node_modules/
+frontend/dist/
+
+# os / editors
+.DS_Store
+.vscode/
+.idea/
