@@ -20,13 +20,18 @@ _SQRT_CALL = re.compile(r"sqrt\(\s*(" + _NUM + r")\s*\)")
 _PI_WORD = re.compile(r"\bpi\b")
 _CURRENCY = re.compile(r"^(?:rs\.?|inr|₹|\$|usd)\s*")
 _THOUSANDS = re.compile(r"(?<=\d),(?=\d{3})")
-_TRAILING_UNITS = re.compile(r"(?:\s*[a-z°²³%]+(?:/[a-z]+)?\.?)+$")
+# Possessive quantifiers (++, *+) so a long run of letters can't trigger
+# catastrophic backtracking. Option text comes from the LLM, so treat it as hostile.
+_TRAILING_UNITS = re.compile(r"(?:\s*+[a-z°²³%]++(?:/[a-z]++)?+\.?+)++$")
 
+MAX_OPTION_CHARS = 64
 REL_TOL = 1e-6
 ABS_TOL = 1e-9
 
 
 def parse_number(text: str) -> float | None:
+    if len(text) > MAX_OPTION_CHARS:
+        return None
     s = text.strip().lower()
     s = _SQRT_CALL.sub(r"√\1", s)
     s = _PI_WORD.sub("π", s)

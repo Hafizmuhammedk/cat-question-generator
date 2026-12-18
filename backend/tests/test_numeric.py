@@ -1,4 +1,5 @@
 import math
+import time
 
 import pytest
 
@@ -36,6 +37,18 @@ def test_parses_common_option_formats(text, expected):
 @pytest.mark.parametrize("text", ["", "none of these", "2 and 3", "x + 1", "3/0"])
 def test_returns_none_for_non_numbers(text):
     assert parse_number(text) is None
+
+
+def test_adversarial_unit_text_does_not_backtrack():
+    # This took over a minute with the old nested-quantifier regex.
+    start = time.perf_counter()
+    assert parse_number("1" + "a" * 60 + "!") is None
+    assert parse_number("1" + " ab" * 20 + "!") is None
+    assert time.perf_counter() - start < 0.1
+
+
+def test_overlong_text_is_not_a_number():
+    assert parse_number("1" * 100) is None
 
 
 def test_numbers_equal_tolerates_float_noise():
