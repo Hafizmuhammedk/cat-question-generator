@@ -167,3 +167,13 @@ def test_used_up_daily_quota_stops_the_batch():
     assert outcomes[0].question is not None  # the generated question is kept
     assert outcomes[0].report is None and "quota" in outcomes[0].error
     assert outcomes[0].stopped_batch
+
+
+def test_solution_code_gets_standard_imports_but_is_stored_unchanged():
+    # The lite model left out imports in 9 of 30 solutions (math, Fraction, lcm).
+    code = "answer = Fraction(lcm(4, 6), 12) * 25"  # = 25, with no imports
+    question = make_question(solution_code=code)
+    report = validate_question(question, scripted(), FakeBank())  # real sandbox
+    answer_key = next(r for r in report.results if r.check == "answer_key")
+    assert answer_key.evidence["code_value"] == 25.0
+    assert question.solution_code == code

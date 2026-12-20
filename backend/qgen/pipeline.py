@@ -37,6 +37,16 @@ log = logging.getLogger(__name__)
 
 CodeRunner = Callable[[str], SandboxResult]
 
+# Run in front of every solution. Models often use math, Fraction or lcm without
+# importing them; that's boilerplate, not a wrong answer. Everything here is on
+# the sandbox allowlist, and the stored solution_code stays as the model wrote it.
+SOLUTION_PRELUDE = (
+    "import math\n"
+    "from fractions import Fraction\n"
+    "from math import comb, factorial, gcd, lcm, log, perm, sqrt\n"
+    "from sympy import Eq, Rational, solve, symbols\n"
+)
+
 
 class QuestionBank(SimilarityLookup, ExemplarSource, Protocol):
     def add_to_bank(self, question_id: str, stem: str) -> None: ...
@@ -61,7 +71,7 @@ def validate_question(
     if any(flag.severity is Severity.FAIL for flag in structural.flags):
         return decide(question.id, [structural])
 
-    code = _run_code(run_code, question.solution_code)
+    code = _run_code(run_code, SOLUTION_PRELUDE + question.solution_code)
     checks: list[tuple[str, Callable[[], CheckResult]]] = [
         ("answer_key", lambda: check_answer_key(question, code, llm)),
         ("ambiguity", lambda: check_ambiguity(question, code, llm)),
