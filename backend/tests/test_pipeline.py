@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 
 from qgen.generate import QuestionDraft
+from qgen.llm import QuotaExhaustedError
 from qgen.pipeline import run_batch, validate_question
 from qgen.retrieval import Match
 from qgen.schemas import Decision, Difficulty, QuestionSpec, Severity
@@ -154,3 +155,15 @@ def test_bank_failure_keeps_the_question_and_continues():
     outcomes = list(run_batch([SPEC, SPEC], scripted(), BrokenBank(), computes(25.0)))
     assert len(outcomes) == 2
     assert all(o.question is not None and "chroma locked" in o.error for o in outcomes)
+
+
+def test_used_up_daily_quota_stops_the_batch():
+    def quota(prompt):
+        raise QuotaExhaustedError("daily quota used up")
+
+    llm = scripted({ExplanationVerdict: quota})
+    outcomes = list(run_batch([SPEC, SPEC, SPEC], llm, FakeBank(), computes(25.0)))
+    assert len(outcomes) == 1  # no point burning through the rest
+    assert outcomes[0].question is not None  # the generated question is kept
+    assert outcomes[0].report is None and "quota" in outcomes[0].error
+    assert outcomes[0].stopped_batch

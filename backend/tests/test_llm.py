@@ -3,7 +3,7 @@ from langchain_core.runnables import RunnableLambda
 from pydantic import BaseModel
 
 from qgen.config import DEFAULT_GEMINI_MODEL, ConfigError, load_settings
-from qgen.llm import CachedLLM, LangChainLLM, LLMError, build_llm
+from qgen.llm import CachedLLM, LangChainLLM, LLMError, QuotaExhaustedError, build_llm
 
 
 class Answer(BaseModel):
@@ -132,3 +132,55 @@ def test_adapter_raises_when_the_model_returns_nothing_usable():
     llm = LangChainLLM("stub:model", lambda _t: StubChatModel(None), max_attempts=1)
     with pytest.raises(LLMError):
         llm.generate("p", Answer)
+
+
+class FailingChatModel:
+    """Raises the scripted errors in order, then returns the value."""
+
+    def __init__(self, errors, value=7):
+        self.errors = list(errors)
+        self.calls = 0
+        self.value = value
+
+    def with_structured_output(self, schema):
+        def call(_prompt):
+            self.calls += 1
+            if self.errors:
+                raise self.errors.pop(0)
+            return {"value": self.value}
+
+        return RunnableLambda(call)
+
+
+DAILY = RuntimeError(
+    "429 RESOURCE_EXHAUSTED. quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier'"
+)
+PER_MINUTE = RuntimeError(
+    "429 RESOURCE_EXHAUSTED. quotaId: 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier'"
+)
+
+
+def adapter(model, attempts=4):
+    return LangChainLLM(
+        "stub:model", lambda _t: model, max_attempts=attempts, sleep=lambda _s: None
+    )
+
+
+def test_daily_quota_stops_at_once_without_retrying():
+    model = FailingChatModel([DAILY, DAILY, DAILY])
+    with pytest.raises(QuotaExhaustedError, match="daily"):
+        adapter(model).generate("p", Answer)
+    assert model.calls == 1
+
+
+def test_transient_errors_are_retried():
+    model = FailingChatModel([PER_MINUTE, RuntimeError("503 UNAVAILABLE")])
+    assert adapter(model).generate("p", Answer) == Answer(value=7)
+    assert model.calls == 3
+
+
+def test_retries_give_up_with_the_last_error():
+    model = FailingChatModel([RuntimeError("503")] * 5)
+    with pytest.raises(RuntimeError, match="503"):
+        adapter(model, attempts=3).generate("p", Answer)
+    assert model.calls == 3

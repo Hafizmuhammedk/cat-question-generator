@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from qgen.generate import ExemplarSource, generate_question
-from qgen.llm import StructuredLLM
+from qgen.llm import QuotaExhaustedError, StructuredLLM
 from qgen.schemas import (
     CheckResult,
     Decision,
@@ -48,6 +48,7 @@ class Outcome:
     question: GeneratedQuestion | None
     report: ValidationReport | None
     error: str | None = None
+    stopped_batch: bool = False  # the provider's daily quota ran out here
 
 
 def validate_question(
@@ -86,6 +87,9 @@ def run_batch(
     for variant, spec in enumerate(specs):
         try:
             question = generate_question(spec, llm, bank, variant=variant)
+        except QuotaExhaustedError as error:
+            yield _quota_stop(spec, None, error)
+            return
         except Exception as error:  # one bad generation shouldn't end the batch
             log.exception("generation failed for %s", spec)
             yield Outcome(spec=spec, question=None, report=None, error=_describe(error))
@@ -95,11 +99,23 @@ def run_batch(
             report = validate_question(question, llm, bank, run_code)
             if report.decision is not Decision.AUTO_REJECT:
                 bank.add_to_bank(question.id, question.stem)
+        except QuotaExhaustedError as error:
+            yield _quota_stop(spec, question, error)
+            return
         except Exception as error:  # keep the question; a person can re-run validate on it
             log.exception("validation failed for %s", question.id)
             yield Outcome(spec=spec, question=question, report=None, error=_describe(error))
             continue
         yield Outcome(spec=spec, question=question, report=report)
+
+
+def _quota_stop(
+    spec: QuestionSpec, question: GeneratedQuestion | None, error: Exception
+) -> Outcome:
+    log.error("daily quota used up; stopping the batch. Re-run later: finished calls are cached")
+    return Outcome(
+        spec=spec, question=question, report=None, error=_describe(error), stopped_batch=True
+    )
 
 
 def _run_code(run_code: CodeRunner, code: str) -> SandboxResult:
@@ -113,6 +129,8 @@ def _run_code(run_code: CodeRunner, code: str) -> SandboxResult:
 def _isolated(name: str, check: Callable[[], CheckResult], question_id: str) -> CheckResult:
     try:
         return check()
+    except QuotaExhaustedError:
+        raise  # not this question's fault: stop the batch instead of flagging it
     except Exception as error:
         log.exception("check %s crashed on %s", name, question_id)
         flag = Flag(

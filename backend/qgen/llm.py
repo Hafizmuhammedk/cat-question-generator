@@ -16,7 +16,9 @@ import hashlib
 import json
 import logging
 import os
+import re
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol, TypeVar
@@ -45,6 +47,21 @@ class LLMError(RuntimeError):
     """The model did not return a usable structured answer."""
 
 
+class QuotaExhaustedError(LLMError):
+    """The provider's daily quota is used up. Retrying before it resets is pointless."""
+
+
+# Gemini names the quota it refused, e.g. GenerateRequestsPerDayPerProjectPerModel-FreeTier.
+_DAILY_QUOTA = re.compile(r"per\s*day|daily", re.IGNORECASE)
+_RATE_LIMITED = re.compile(r"429|RESOURCE_EXHAUSTED|rate.?limit", re.IGNORECASE)
+MAX_BACKOFF_S = 30.0
+
+
+def _is_daily_quota(error: Exception) -> bool:
+    text = f"{type(error).__name__} {error}"
+    return bool(_RATE_LIMITED.search(text) and _DAILY_QUOTA.search(text))
+
+
 class StructuredLLM(Protocol):
     @property
     def name(self) -> str: ...
@@ -59,8 +76,10 @@ class LangChainLLM:
         chat_factory: Callable[[float], Any],
         callbacks: Sequence[Any] = (),
         max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+        sleep: Callable[[float], None] = time.sleep,
     ):
         self.name = name
+        self._sleep = sleep
         self._chat_factory = chat_factory
         self._callbacks = list(callbacks)
         self._max_attempts = max_attempts
@@ -68,11 +87,7 @@ class LangChainLLM:
 
     def generate(self, prompt: str, schema: type[T], *, temperature: float = 0.0) -> T:
         runnable = self._chat_model(temperature).with_structured_output(schema)
-        if self._max_attempts > 1:
-            runnable = runnable.with_retry(stop_after_attempt=self._max_attempts)
-        result = runnable.invoke(
-            prompt, config={"callbacks": self._callbacks, "run_name": schema.__name__}
-        )
+        result = self._invoke_with_retry(runnable, prompt, schema.__name__)
         if isinstance(result, schema):
             return result
         if result is None:
@@ -81,6 +96,35 @@ class LangChainLLM:
             return schema.model_validate(result)
         except ValidationError as exc:
             raise LLMError(f"{self.name} returned an invalid {schema.__name__}: {exc}") from exc
+
+    def _invoke_with_retry(self, runnable: Any, prompt: str, run_name: str) -> Any:
+        """Back off and retry transient failures (per-minute limits, 5xx, timeouts).
+
+        A used-up daily quota is not transient: it won't reset for hours, so it is
+        raised at once instead of being retried. The first real batch retried it
+        169 times across 27 questions before giving up.
+        """
+        config = {"callbacks": self._callbacks, "run_name": run_name}
+        for attempt in range(1, self._max_attempts + 1):
+            try:
+                return runnable.invoke(prompt, config=config)
+            except Exception as error:
+                if _is_daily_quota(error):
+                    raise QuotaExhaustedError(
+                        f"{self.name}: daily quota used up ({str(error)[:200]})"
+                    ) from error
+                if attempt == self._max_attempts:
+                    raise
+                delay = min(2.0**attempt, MAX_BACKOFF_S)
+                log.warning(
+                    "%s attempt %d failed (%s); retrying in %gs",
+                    self.name,
+                    attempt,
+                    str(error)[:120],
+                    delay,
+                )
+                self._sleep(delay)
+        raise AssertionError("unreachable")
 
     def _chat_model(self, temperature: float) -> Any:
         if temperature not in self._models:

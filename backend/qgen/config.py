@@ -18,7 +18,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DATA_DIR = REPO_ROOT / "backend" / "var"
 DEFAULT_GEMINI_MODEL = "gemini-3.7-flash"
 # Free-tier Gemini quotas are small; 8/min stays under them with room to spare.
-DEFAULT_REQUESTS_PER_MINUTE = 8.0
+DEFAULT_REQUESTS_PER_MINUTE = 4.0  # Gemini free tier allows 5 per model
 
 Provider = Literal["gemini", "openai"]
 

@@ -137,6 +137,7 @@ def _write_outcomes(path: Path, outcomes: Iterable[Outcome]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_name(path.name + ".part")
     decisions: Counter[str] = Counter()
+    stopped = False
     with part.open("w", encoding="utf-8") as handle:
         for i, outcome in enumerate(outcomes, start=1):
             handle.write(json.dumps(_record(outcome)) + "\n")
@@ -146,9 +147,15 @@ def _write_outcomes(path: Path, outcomes: Iterable[Outcome]) -> None:
             typer.echo(f"{i:>3} {outcome.spec.topic} / {outcome.spec.subtopic}: {label}")
             for reason in outcome.report.reasons if outcome.report else [outcome.error]:
                 typer.echo(f"      {reason}")
+            stopped = outcome.stopped_batch
     part.replace(path)
     summary = ", ".join(f"{count} {label}" for label, count in sorted(decisions.items()))
     typer.echo(f"\n{summary}\nwrote {path}")
+    if stopped:
+        _exit(
+            "Stopped early: the LLM provider's daily quota is used up. Run the same command "
+            "again after it resets; every call that already succeeded is cached and free."
+        )
 
 
 def _record(outcome: Outcome) -> dict:

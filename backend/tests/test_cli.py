@@ -4,6 +4,8 @@ import pytest
 from typer.testing import CliRunner
 
 from qgen import cli, config, pipeline
+from qgen.llm import QuotaExhaustedError
+from qgen.validate.judges import ExplanationVerdict
 from tests.test_pipeline import FakeBank, scripted
 
 runner = CliRunner()
@@ -97,3 +99,18 @@ def test_run_that_dies_midway_keeps_the_previous_batch(env, tmp_path):
     runner.invoke(cli.app, ["generate", "--n", "2", "--out", str(batch)])
     assert batch.read_text() == "earlier finished batch\n"
     assert len(batch.with_name("batch.jsonl.part").read_text().splitlines()) == 1
+
+
+def test_quota_stop_says_how_to_resume(env, tmp_path):
+    def quota(prompt):
+        raise QuotaExhaustedError("daily quota used up")
+
+    env.setattr(cli, "_llm", lambda settings: scripted({ExplanationVerdict: quota}))
+    env.setattr(cli, "_index", lambda settings: FakeBank())
+    batch = tmp_path / "batch.jsonl"
+    result = runner.invoke(cli.app, ["generate", "--n", "3", "--out", str(batch)])
+    assert result.exit_code == 1
+    assert "daily quota" in result.output and "cached" in result.output
+    records = [json.loads(line) for line in batch.read_text().splitlines()]
+    assert len(records) < 3  # stopped early
+    assert "quota" in records[-1]["error"] and records[-1]["question"]  # work kept

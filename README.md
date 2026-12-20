@@ -162,7 +162,7 @@ qgen generate --n 30        # writes backend/var/runs/batch-n30-seed7.jsonl
 qgen validate <batch.jsonl> # re-runs every check on an earlier batch
 ```
 
-Each question costs five LLM calls: generate, blind solve, and the three judges. The client limits itself to `LLM_REQUESTS_PER_MINUTE` (default 8), so 30 questions take about 20 minutes on the free tier. Responses are cached on disk by prompt, model and settings, so a second run costs nothing. Results go to a `.part` file one line at a time and replace the target only when the run finishes. A run cut short by a quota error keeps what it made in the `.part` file and leaves any earlier batch alone.
+Each question costs five LLM calls: generate, blind solve, and the three judges. The client limits itself to `LLM_REQUESTS_PER_MINUTE` (default 4). The real constraint is Gemini's free tier, which allows 20 requests a day and 5 a minute per model, so it covers only about four questions a day. When the daily quota runs out, the batch stops straight away instead of retrying, and it tells you to rerun the same command later. Responses are cached on disk by prompt, model and settings, so a second run costs nothing. Results go to a `.part` file one line at a time and replace the target only when the run finishes. A run cut short by a quota error keeps what it made in the `.part` file and leaves any earlier batch alone.
 
 ## Running the tests
 
