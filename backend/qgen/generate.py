@@ -12,6 +12,7 @@ gives a value that doesn't depend on the model's own claim.
 
 import hashlib
 import random
+import re
 from collections.abc import Sequence
 from typing import Protocol
 
@@ -23,8 +24,10 @@ from qgen.llm import StructuredLLM
 from qgen.schemas import Difficulty, GeneratedQuestion, QuestionSpec, QuestionType
 from qgen.taxonomy import DIFFICULTY_RUBRIC, TOPICS
 from qgen.validate.sandbox_policy import ALLOWED_ATTRIBUTES, ALLOWED_MODULES
+from qgen.validate.structural import OPTION_LETTERS
 
 GENERATION_TEMPERATURE = 0.8
+_OPTION_LETTER = re.compile(r"^\s*\(?\s*([A-Za-z])\s*(?:[).:]\s*|$)")
 TITA_SHARE = 0.25  # roughly a quarter of real CAT Quant is type-in-the-answer
 EXEMPLARS = 3
 NOTES = 2
@@ -93,7 +96,7 @@ def generate_question(
         id=_question_id(spec, variant, llm.name, draft.stem.strip()),
         spec=spec,
         stem=draft.stem.strip(),
-        options=tuple(option.strip() for option in draft.options),
+        options=tuple(_strip_option_letter(o, i) for i, o in enumerate(draft.options)),
         answer=draft.answer.strip(),
         explanation=draft.explanation.strip(),
         solution_code=draft.solution_code.strip(),
@@ -136,6 +139,7 @@ def _format_rules(qtype: QuestionType) -> str:
         )
     return (
         "Format: multiple choice with exactly 4 options and exactly one correct option. "
+        "Write each option as the bare value ('25%', not 'A) 25%'). "
         "Make the wrong options plausible: each should come from a specific mistake a student "
         "might make. Do not use 'none of these' or 'cannot be determined'. Give the answer as "
         "the option letter A, B, C or D."
@@ -149,7 +153,8 @@ def _code_rules() -> str:
         "number, never the option letter or a string, and never looked up from the options "
         "list: compute it. Use the same unit the options use: if the correct option is '25%', "
         "set answer = 25. Do not use // for division; use / or Fraction so nothing is "
-        "silently rounded. It runs in a restricted sandbox: only "
+        "silently rounded. Import every module and name you use at the top of the code. "
+        "It runs in a restricted sandbox: only "
         f"import from {', '.join(sorted(ALLOWED_MODULES))}; only use these functions, "
         f"attributes and methods: {', '.join(sorted(ALLOWED_ATTRIBUTES))}. No classes, "
         "f-strings, match, with, yield, printing, or names starting with an underscore."
@@ -168,6 +173,18 @@ def _render_exemplar(item: ReferenceItem) -> str:
         f"{letter}) {text}" for letter, text in zip("ABCDE", item.options, strict=False)
     )
     return f"Q: {item.question}\nOptions: {options}\nAnswer: {item.correct}"
+
+
+def _strip_option_letter(option: str, index: int) -> str:
+    """Remove an "A) " style prefix the model added despite being told not to.
+
+    Only the letter that belongs at this position is removed, and only when it is
+    followed by ")", ".", ":" or nothing, so "A lot" or "Cats" are left alone.
+    """
+    match = _OPTION_LETTER.match(option)
+    if match and match.group(1).upper() == OPTION_LETTERS[index : index + 1]:
+        return option[match.end() :].strip()
+    return option.strip()
 
 
 def _question_id(spec: QuestionSpec, variant: int, model: str, stem: str) -> str:

@@ -1,6 +1,8 @@
 from collections import Counter
 from dataclasses import dataclass
 
+import pytest
+
 from qgen.corpus.ingest import ReferenceItem
 from qgen.generate import QuestionDraft, build_prompt, generate_question, plan_specs
 from qgen.schemas import Difficulty, QuestionSpec, QuestionType
@@ -112,3 +114,24 @@ def test_prompt_says_answer_is_the_value_not_the_letter():
     prompt = build_prompt(spec(), [], [], variant=1).lower()
     assert "never the option letter" in prompt
     assert "do not use //" in prompt
+
+
+@pytest.mark.parametrize(
+    ("raw", "clean"),
+    [
+        (["A) 154", "B) 308", "C) 77", "D) 616"], ("154", "308", "77", "616")),
+        (["(A) 20%", "(B) 25%", "(C) 30%", "(D) 33.33%"], ("20%", "25%", "30%", "33.33%")),
+        (["A. 5/33", "b) 1/6", "C: 2", "D) "], ("5/33", "1/6", "2", "")),
+        (["A) 1", "B) 3", "C) 9", "D"], ("1", "3", "9", "")),
+        (["B) 4", "A) 3"], ("B) 4", "A) 3")),  # letter out of place: leave it alone
+        (["x^2 - 9x", "A lot", "Cats"], ("x^2 - 9x", "A lot", "Cats")),
+    ],
+)
+def test_option_letters_the_model_added_are_stripped(raw, clean):
+    # First lite-model batch: 7 of 30 questions came back as "A) 154", so no
+    # option parsed as a number and the code check could not compare anything.
+    draft = QuestionDraft(**{**DRAFT.model_dump(), "options": raw})
+    question = generate_question(
+        spec(), FakeLLM({QuestionDraft: draft}), FakeSource([], []), variant=1
+    )
+    assert question.options == clean
