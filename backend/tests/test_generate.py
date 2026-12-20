@@ -104,3 +104,11 @@ def test_question_ids_are_stable_and_distinct_per_variant():
     other = generate_question(spec(), llm, source, variant=2)
     assert first.id == again.id
     assert first.id != other.id
+
+
+def test_prompt_says_answer_is_the_value_not_the_letter():
+    # First real Gemini run: the model set answer = chr(65 + opts.index(x)),
+    # a letter the sandbox can't compare, and used // for a division.
+    prompt = build_prompt(spec(), [], [], variant=1).lower()
+    assert "never the option letter" in prompt
+    assert "do not use //" in prompt

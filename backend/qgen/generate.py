@@ -145,8 +145,11 @@ def _format_rules(qtype: QuestionType) -> str:
 def _code_rules() -> str:
     return (
         "solution_code: Python that recomputes the answer from the numbers in the question "
-        "and assigns it to a variable named `answer`. Use the same unit the options use: if "
-        "the correct option is '25%', set answer = 25. It runs in a restricted sandbox: only "
+        "and assigns the numeric value to a variable named `answer`. `answer` must be a "
+        "number, never the option letter or a string, and never looked up from the options "
+        "list: compute it. Use the same unit the options use: if the correct option is '25%', "
+        "set answer = 25. Do not use // for division; use / or Fraction so nothing is "
+        "silently rounded. It runs in a restricted sandbox: only "
         f"import from {', '.join(sorted(ALLOWED_MODULES))}; only use these functions, "
         f"attributes and methods: {', '.join(sorted(ALLOWED_ATTRIBUTES))}. No classes, "
         "f-strings, match, with, yield, printing, or names starting with an underscore."
