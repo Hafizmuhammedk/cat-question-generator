@@ -4,7 +4,7 @@ import pytest
 
 from qgen.corpus.ingest import ConceptNote, ReferenceItem, index_reference
 from qgen.embeddings import LocalEmbeddings
-from qgen.retrieval import ReferenceIndex
+from qgen.retrieval import EmptyIndexError, ReferenceIndex
 from qgen.schemas import Difficulty, QuestionSpec, QuestionType
 
 MODEL_CACHE = __import__("pathlib").Path(__file__).resolve().parents[1] / "var" / "models"
@@ -81,3 +81,10 @@ def test_bank_entries_are_found_as_neighbours(index):
     matches = index.nearest("Number of ways to seat 6 friends around a round table", k=2)
     assert matches[0].id == "gen-1"
     assert matches[0].source == "bank"
+
+
+def test_opening_an_empty_index_fails_loudly(tmp_path):
+    # An interrupted ingest leaves an empty collection. Without this check every
+    # duplicate lookup would return nothing and a verbatim copy would pass.
+    with pytest.raises(EmptyIndexError, match="qgen ingest"):
+        ReferenceIndex.open(tmp_path, LocalEmbeddings(cache_dir=MODEL_CACHE))

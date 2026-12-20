@@ -3,7 +3,7 @@ import json
 import pytest
 from typer.testing import CliRunner
 
-from qgen import cli, config
+from qgen import cli, config, pipeline
 from tests.test_pipeline import FakeBank, scripted
 
 runner = CliRunner()
@@ -56,3 +56,44 @@ def test_generate_then_validate_round_trip(env, tmp_path):
     assert result.exit_code == 0, result.output
     revalidated = batch.with_name("batch.revalidated.jsonl").read_text().splitlines()
     assert len(revalidated) == 2
+
+
+def _fake_backends(env):
+    env.setattr(cli, "_llm", lambda settings: scripted())
+    env.setattr(cli, "_index", lambda settings: FakeBank())
+
+
+def test_validate_refuses_to_overwrite_its_input(env, tmp_path):
+    _fake_backends(env)
+    batch = tmp_path / "batch.jsonl"
+    batch.write_text('{"question": null}\n')
+    result = runner.invoke(cli.app, ["validate", str(batch), "--out", str(batch)])
+    assert result.exit_code == 1
+    assert batch.read_text() == '{"question": null}\n'
+
+
+def test_validate_skips_bad_lines_and_keeps_going(env, tmp_path):
+    _fake_backends(env)
+    batch = tmp_path / "batch.jsonl"
+    runner.invoke(cli.app, ["generate", "--n", "1", "--out", str(batch)])
+    good = batch.read_text().strip()
+    batch.write_text(f"{{not json\n\n{good}\n" + '{"question": {"id": 1}}\n')
+    result = runner.invoke(cli.app, ["validate", str(batch)])
+    assert result.exit_code == 0, result.output
+    assert len(batch.with_name("batch.revalidated.jsonl").read_text().splitlines()) == 1
+
+
+def test_run_that_dies_midway_keeps_the_previous_batch(env, tmp_path):
+    _fake_backends(env)
+    batch = tmp_path / "batch.jsonl"
+    batch.write_text("earlier finished batch\n")
+    real_run_batch = pipeline.run_batch
+
+    def dies_after_one(*args, **kwargs):
+        yield next(real_run_batch(*args, **kwargs))
+        raise KeyboardInterrupt
+
+    env.setattr(pipeline, "run_batch", dies_after_one)
+    runner.invoke(cli.app, ["generate", "--n", "2", "--out", str(batch)])
+    assert batch.read_text() == "earlier finished batch\n"
+    assert len(batch.with_name("batch.jsonl.part").read_text().splitlines()) == 1

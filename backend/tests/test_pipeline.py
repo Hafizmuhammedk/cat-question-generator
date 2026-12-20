@@ -144,3 +144,13 @@ def test_generation_error_is_recorded_and_the_batch_continues():
     )
     assert outcomes[0].question is None and "quota exceeded" in outcomes[0].error
     assert outcomes[1].report.decision is Decision.AUTO_PASS
+
+
+def test_bank_failure_keeps_the_question_and_continues():
+    class BrokenBank(FakeBank):
+        def add_to_bank(self, question_id, stem):
+            raise RuntimeError("chroma locked")
+
+    outcomes = list(run_batch([SPEC, SPEC], scripted(), BrokenBank(), computes(25.0)))
+    assert len(outcomes) == 2
+    assert all(o.question is not None and "chroma locked" in o.error for o in outcomes)

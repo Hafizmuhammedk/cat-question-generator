@@ -106,13 +106,22 @@ def validate(
     llm = _llm(settings)
     index = _index(settings)
     out = out or source.with_name(f"{source.stem}.revalidated.jsonl")
+    if out.resolve() == source.resolve():
+        _exit("--out must be a different file from the batch being validated.")
+    lines = source.read_text(encoding="utf-8").splitlines()
 
     def outcomes() -> Iterable[Outcome]:
-        for line in source.read_text(encoding="utf-8").splitlines():
-            record = json.loads(line)
-            if not record.get("question"):
+        for number, line in enumerate(lines, start=1):
+            if not line.strip():
                 continue
-            question = GeneratedQuestion.model_validate(record["question"])
+            try:
+                record = json.loads(line)
+                if not record.get("question"):
+                    continue
+                question = GeneratedQuestion.model_validate(record["question"])
+            except (ValueError, AttributeError) as error:  # JSON and pydantic errors
+                typer.secho(f"skipping line {number}: {str(error)[:200]}", fg="yellow", err=True)
+                continue
             report = validate_question(question, llm, index)
             yield Outcome(spec=question.spec, question=question, report=report)
 
@@ -120,9 +129,15 @@ def validate(
 
 
 def _write_outcomes(path: Path, outcomes: Iterable[Outcome]) -> None:
+    """Write to a .part file and rename at the end.
+
+    An earlier batch at the same path is only replaced by a run that finished.
+    If the run dies (quota, Ctrl-C), what it made is still in the .part file.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(path.name + ".part")
     decisions: Counter[str] = Counter()
-    with path.open("w", encoding="utf-8") as handle:
+    with part.open("w", encoding="utf-8") as handle:
         for i, outcome in enumerate(outcomes, start=1):
             handle.write(json.dumps(_record(outcome)) + "\n")
             handle.flush()
@@ -131,6 +146,7 @@ def _write_outcomes(path: Path, outcomes: Iterable[Outcome]) -> None:
             typer.echo(f"{i:>3} {outcome.spec.topic} / {outcome.spec.subtopic}: {label}")
             for reason in outcome.report.reasons if outcome.report else [outcome.error]:
                 typer.echo(f"      {reason}")
+    part.replace(path)
     summary = ", ".join(f"{count} {label}" for label, count in sorted(decisions.items()))
     typer.echo(f"\n{summary}\nwrote {path}")
 
@@ -167,11 +183,14 @@ def _embeddings(settings: Settings):
 
 
 def _index(settings: Settings):
-    from qgen.retrieval import ReferenceIndex
+    from qgen.retrieval import EmptyIndexError, ReferenceIndex
 
     if not settings.chroma_dir.exists():
         _exit("No reference index yet. Run `qgen ingest` first.")
-    return ReferenceIndex.open(settings.chroma_dir, _embeddings(settings))
+    try:
+        return ReferenceIndex.open(settings.chroma_dir, _embeddings(settings))
+    except EmptyIndexError as error:
+        _exit(str(error))
 
 
 def _index_summary(settings: Settings) -> str:

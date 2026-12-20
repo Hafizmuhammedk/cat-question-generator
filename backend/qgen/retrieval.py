@@ -18,6 +18,10 @@ from qgen.corpus.ingest import BANK_COLLECTION, COSINE, REFERENCE_COLLECTION, Re
 from qgen.schemas import QuestionSpec
 
 
+class EmptyIndexError(RuntimeError):
+    pass
+
+
 @dataclass(frozen=True)
 class Match:
     id: str
@@ -44,7 +48,14 @@ class ReferenceIndex:
                 collection_metadata=COSINE,
             )
 
-        return cls(collection(REFERENCE_COLLECTION), collection(BANK_COLLECTION), embeddings)
+        reference = collection(REFERENCE_COLLECTION)
+        # An empty reference would make every duplicate lookup come back clean,
+        # so refuse to run on it (e.g. after an interrupted ingest).
+        if not reference.get(limit=1)["ids"]:
+            raise EmptyIndexError(
+                f"The reference index in {chroma_dir} is empty. Run `qgen ingest`."
+            )
+        return cls(reference, collection(BANK_COLLECTION), embeddings)
 
     def exemplars(self, spec: QuestionSpec, k: int = 3) -> list[ReferenceItem]:
         documents = self._reference.similarity_search(

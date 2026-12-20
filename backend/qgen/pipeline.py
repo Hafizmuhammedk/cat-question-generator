@@ -91,9 +91,14 @@ def run_batch(
             yield Outcome(spec=spec, question=None, report=None, error=_describe(error))
             continue
 
-        report = validate_question(question, llm, bank, run_code)
-        if report.decision is not Decision.AUTO_REJECT:
-            bank.add_to_bank(question.id, question.stem)
+        try:
+            report = validate_question(question, llm, bank, run_code)
+            if report.decision is not Decision.AUTO_REJECT:
+                bank.add_to_bank(question.id, question.stem)
+        except Exception as error:  # keep the question; a person can re-run validate on it
+            log.exception("validation failed for %s", question.id)
+            yield Outcome(spec=spec, question=question, report=None, error=_describe(error))
+            continue
         yield Outcome(spec=spec, question=question, report=report)
 
 
