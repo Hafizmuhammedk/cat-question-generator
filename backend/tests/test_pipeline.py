@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 
 from qgen.generate import QuestionDraft
 from qgen.llm import QuotaExhaustedError
-from qgen.pipeline import run_batch, validate_question
+from qgen.pipeline import SOLUTION_PRELUDE, run_batch, validate_question
 from qgen.retrieval import Match
 from qgen.schemas import Decision, Difficulty, QuestionSpec, Severity
 from qgen.validate.answer_key import BlindSolution
@@ -37,7 +37,12 @@ def draft(answer: str = "B", stem: str = "A price rises from 200 to 250. Percent
 def scripted(overrides: dict | None = None) -> FakeLLM:
     responses = {
         QuestionDraft: draft(),
-        BlindSolution: BlindSolution(working="...", final_value="25", choice="B"),
+        BlindSolution: BlindSolution(
+            working="...",
+            final_value="25",
+            choice="B",
+            solution_code="answer = (250 - 200) / 200 * 100",
+        ),
         AmbiguityVerdict: AmbiguityVerdict(ambiguous=False, issues=[]),
         DifficultyVerdict: DifficultyVerdict(
             steps=2, concepts=1, difficulty=Difficulty.EASY, reason=""
@@ -182,3 +187,17 @@ def test_solution_code_gets_standard_imports_but_is_stored_unchanged():
     answer_key = next(r for r in report.results if r.check == "answer_key")
     assert answer_key.evidence["code_value"] == 25.0
     assert question.solution_code == code
+
+
+def test_blind_solvers_code_runs_in_the_sandbox_too():
+    ran = []
+
+    def recording(code):
+        ran.append(code)
+        return SandboxResult(ok=True, value=25.0)
+
+    report = validate_question(make_question(), scripted(), FakeBank(), recording)
+    assert len(ran) == 2  # the generator's code and the blind solver's
+    assert all(code.startswith(SOLUTION_PRELUDE) for code in ran)
+    answer_key = next(r for r in report.results if r.check == "answer_key")
+    assert answer_key.evidence["blind_basis"] == "code"

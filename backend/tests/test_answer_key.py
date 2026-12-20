@@ -18,7 +18,24 @@ REFUSED = SandboxResult(ok=False, error="blocked import: os")
 
 
 def solver(value: str, choice: str = "") -> FakeLLM:
-    return FakeLLM({BlindSolution: BlindSolution(working="...", final_value=value, choice=choice)})
+    blind = BlindSolution(working="...", final_value=value, choice=choice, solution_code="")
+    return FakeLLM({BlindSolution: blind})
+
+
+def coder(value: str, choice: str, code: str) -> FakeLLM:
+    blind = BlindSolution(working="...", final_value=value, choice=choice, solution_code=code)
+    return FakeLLM({BlindSolution: blind})
+
+
+def runs_to(value: float | None, error: str | None = None):
+    calls = []
+
+    def run(code: str) -> SandboxResult:
+        calls.append(code)
+        return SandboxResult(ok=value is not None, value=value, error=error)
+
+    run.calls = calls
+    return run
 
 
 def tita(answer: str = "25"):
@@ -179,3 +196,63 @@ def test_code_using_other_numbers_does_not_count_as_backing_the_key():
 )
 def test_foreign_numbers_on_real_generated_code(stem, code, foreign):
     assert foreign_numbers(code, stem, []) == foreign
+
+
+# --- the blind solver's own code ---
+
+
+def test_blind_code_value_outranks_its_stated_answer():
+    # Stated 48 (nearest option), but its own code computes 47.5: that's a disagreement.
+    question = make_question(
+        stem=PENS + " What is the cost of one notebook and one pen?",
+        options=("Rs. 45", "Rs. 48", "Rs. 50", "Rs. 55"),
+        answer="B",
+        solution_code="answer = (192 + 192) / 8",
+    )
+    llm = coder("48", "B", "answer = (170 + 210) / 8")
+    result = check_answer_key(question, SandboxResult(ok=True, value=48.0), llm, runs_to(47.5))
+    assert codes(result) == {"code_unverified": Severity.WARN, "solver_disagrees": Severity.WARN}
+    assert result.evidence["blind_code_value"] == 47.5
+    assert result.evidence["blind_basis"] == "code"
+
+
+def test_blind_code_can_back_a_key_its_stated_answer_missed():
+    llm = coder("20", "A", "answer = (250 - 200) / 200 * 100")  # slipped in prose only
+    result = check_answer_key(make_question(), CODE_25, llm, runs_to(25.0))
+    assert not result.flags
+    assert result.evidence["blind_basis"] == "code"
+
+
+def test_both_computations_against_the_key_reject_it():
+    llm = coder("25", "B", "answer = (250 - 200) / 200 * 100")
+    result = check_answer_key(make_question(answer="C"), CODE_25, llm, runs_to(25.0))
+    assert codes(result) == {"wrong_key": Severity.FAIL}
+
+
+def test_failed_blind_code_falls_back_to_the_stated_value():
+    llm = coder("25", "B", "answer = oops(")
+    result = check_answer_key(make_question(), CODE_25, llm, runs_to(None, "syntax error"))
+    assert not result.flags
+    assert result.evidence["blind_basis"] == "stated value"
+    assert result.evidence["blind_code_error"] == "syntax error"
+
+
+def test_blind_code_with_foreign_numbers_is_not_trusted():
+    llm = coder("25", "B", "answer = (260 - 200) / 200 * 100")  # 260 isn't in the stem
+    result = check_answer_key(make_question(), CODE_25, llm, runs_to(30.0))
+    assert not result.flags  # falls back to the stated 25
+    assert result.evidence["blind_basis"] == "stated value"
+    assert result.evidence["blind_code_foreign_numbers"] == [260]
+
+
+def test_empty_blind_code_is_not_run():
+    run = runs_to(25.0)
+    check_answer_key(make_question(), CODE_25, solver("25", "B"), run)
+    assert run.calls == []
+
+
+def test_blind_prompt_asks_for_code_under_the_sandbox_rules():
+    llm = solver("25", "B")
+    check_answer_key(make_question(), CODE_25, llm, runs_to(25.0))
+    prompt = llm.prompts_for(BlindSolution)[0]
+    assert "never the option letter" in prompt and "sympy" in prompt

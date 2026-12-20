@@ -27,7 +27,7 @@ from qgen.schemas import (
     ValidationReport,
 )
 from qgen.validate.aggregate import decide
-from qgen.validate.answer_key import check_answer_key
+from qgen.validate.answer_key import CodeRunner, check_answer_key
 from qgen.validate.duplicates import SimilarityLookup, check_duplicates
 from qgen.validate.judges import check_ambiguity, check_difficulty, check_explanation
 from qgen.validate.sandbox import SandboxResult, run_solution
@@ -35,7 +35,6 @@ from qgen.validate.structural import check_structure
 
 log = logging.getLogger(__name__)
 
-CodeRunner = Callable[[str], SandboxResult]
 
 # Run in front of every solution. Models often use math, Fraction or lcm without
 # importing them; that's boilerplate, not a wrong answer. Everything here is on
@@ -71,9 +70,12 @@ def validate_question(
     if any(flag.severity is Severity.FAIL for flag in structural.flags):
         return decide(question.id, [structural])
 
-    code = _run_code(run_code, SOLUTION_PRELUDE + question.solution_code)
+    def run_with_prelude(source: str) -> SandboxResult:
+        return _run_code(run_code, SOLUTION_PRELUDE + source)
+
+    code = run_with_prelude(question.solution_code)
     checks: list[tuple[str, Callable[[], CheckResult]]] = [
-        ("answer_key", lambda: check_answer_key(question, code, llm)),
+        ("answer_key", lambda: check_answer_key(question, code, llm, run_with_prelude)),
         ("ambiguity", lambda: check_ambiguity(question, code, llm)),
         ("duplicates", lambda: check_duplicates(question, lookup)),
         ("difficulty", lambda: check_difficulty(question, llm)),

@@ -117,7 +117,7 @@ def build_prompt(
         f"Write one {spec.difficulty} question on {spec.subtopic} ({spec.topic}).",
         f"Difficulty '{spec.difficulty}' means: {DIFFICULTY_RUBRIC[spec.difficulty]}",
         _format_rules(spec.qtype),
-        _code_rules(),
+        solution_code_rules(),
         "Explanation: number the steps, show the arithmetic, and end with the final answer.",
         f"This is variant {variant}: pick a scenario and numbers different from the references.",
         _fence(
@@ -146,7 +146,7 @@ def _format_rules(qtype: QuestionType) -> str:
     )
 
 
-def _code_rules() -> str:
+def solution_code_rules() -> str:
     return (
         "solution_code: Python that recomputes the answer from the numbers in the question "
         "and assigns the numeric value to a variable named `answer`. `answer` must be a "
