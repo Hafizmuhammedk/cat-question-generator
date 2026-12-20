@@ -127,6 +127,30 @@ Three LLM judges each return a small structured verdict, and code turns the verd
 - A check that crashes becomes a `check_error` warning. A crash never turns into a silent pass.
 - Within a batch, questions that weren't rejected join the bank, so the next ones are checked against them.
 
+## What the first real batches showed
+
+I ran the 30-question plan twice on `gemini-3.5-flash-lite`. It's the model whose free quota covers a full batch; Gemini 2.5 Flash is closed to new keys, and 3.5-flash and 3.7-flash ran out after three questions. The first run found problems in my pipeline as much as in the questions.
+
+| | first run | after the fixes below |
+|---|---|---|
+| auto_pass | 6 | 8 |
+| auto_reject | 2 | 7 |
+| needs_review | 22 | 15 |
+| solution code unusable | 16 | 9 |
+
+I checked every automatic decision in the second run by hand. All 8 passes have correct keys. All 7 rejects really are wrong: six have wrong keys, and one repeats an option.
+
+What I fixed along the way:
+
+- **The model's code bends to fit its own key.** This was the important one. The generator writes the key and the solution code in the same call, and when its maths slips, it changes the numbers in the code so they reach the key. The stem said 310 litres and the code used 315. The stem said 9^99 and the code computed 9^97. One solution was just `P = 10000`. Each of those runs "confirmed" a wrong key, while the blind solver got the right answers (1 and 22,500).
+
+  The answer-key check now lists every number in the code that the question never mentions. If any are left after allowing the harmless ones (small counts, halves, unit constants, k% written as 0.8 or 80, loop ends), the code no longer counts as evidence. On both batches, this flags the five bent solutions and two broken questions, and nothing else. The lesson for the design: code from the same call as the key isn't independent. A cleaner fix is to have the blind solver write its own code.
+- **The model adds option letters.** It wrote `"A) 154"` even though the schema said not to, so no option parsed as a number. The generator now strips the letter only when it's the right letter for that position.
+- **Missing imports.** Nine solutions used `math`, `Fraction` or `lcm` without importing them. The pipeline now puts a fixed block of allowlisted imports in front of each solution. The stored code stays exactly as written.
+- **Quota.** A used-up daily quota used to be retried 169 times. Now the batch stops at once, keeps its work, and tells you to rerun; finished calls are cached.
+
+Most of what is left in review is fair: a blind solver that disagrees, an explanation that wanders ("wait, let me recompute"), questions close to an AQuA problem, and solutions that use sympy's string parser, which the sandbox blocks on purpose. Labelling those 15 by hand is the next step.
+
 ## Setup
 
 You need Python 3.12. Several dependencies don't publish wheels for newer Pythons yet.
@@ -181,5 +205,6 @@ The tests use a scripted fake LLM, so they need no key and make no network calls
 
 - The generator, the blind solver and the judges are all the same model family, so their mistakes can line up. The sandboxed solution code is the one signal that doesn't come from the model, which is why the answer-key check keeps it separate.
 - `qgen ingest` rebuilds the index in place. An interrupted ingest that leaves it empty is caught and refused, but one interrupted halfway leaves a partial index.
+- Solution code written in the same call as the key is not independent of it; the foreign-number check only catches the obvious cases. Derived constants (e.g. 106 from (2*108 - 4)/2) are flagged too, which sends a few fine questions to review.
 - The duplicate thresholds come from a handful of probes. They haven't been tuned on a proper set yet.
 - On the free tier, Google may use the prompts. Everything sent is public material.
