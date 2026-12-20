@@ -2,11 +2,29 @@
 
 This is a prototype that writes CAT-style Quantitative Aptitude questions with an LLM and then tries hard to prove each one wrong before a person sees it. I built it for the AthenaPrep *AI Engineer – Retrieval & Evaluation* assignment.
 
-Work in progress. I fill in this README as the pieces land.
+Work in progress. I fill in this README as the pieces land. Done so far: the validation core, retrieval, generation, and every check wired into one pipeline with a CLI. Still to come: a review console, the evaluation on a labelled batch, and the report.
+
+## How a question is made and checked
+
+```
+spec (topic, subtopic, difficulty, MCQ or TITA)
+  -> retrieve 3 AQuA-RAT exemplars + concept notes for the subtopic
+  -> LLM writes: stem, options, key, explanation, solution_code, concepts
+  -> structural check            stop here on a hard failure
+  -> run solution_code once in the sandbox
+  -> answer key    sandbox value vs key vs a blind re-solve
+  -> ambiguity     two options match the computed value? + LLM judge
+  -> duplicates    nearest AQuA problems and earlier generated questions
+  -> difficulty    LLM rates it against the rubric
+  -> explanation   LLM scores correctness, completeness, clarity
+  -> decision      auto_pass | needs_review | auto_reject, with reasons
+```
+
+The LLM does the parts that need judgement: writing, re-solving, and grading. Everything that can be plain code is plain code: running the solution, comparing numbers, the thresholds, and the final decision.
 
 ## What's built so far
 
-The validation core, which needs no LLM:
+### Validation core (no LLM)
 
 - **Structural checks** (`qgen/validate/structural.py`): four distinct options, a valid key, numeric TITA answers, and catch-all options like "none of these". Options are compared as numbers too, so "0.5" and "1/2" count as duplicates.
 - **Solution sandbox** (`qgen/validate/sandbox.py`): every generated question comes with Python that computes its answer. I run that code to get a value that doesn't depend on the model's own claim. The code is untrusted, so it passes through four layers:
@@ -30,6 +48,85 @@ Three things I found while testing the sandbox are worth recording:
 - macOS ignores `RLIMIT_AS`, so the memory limit I first wrote did nothing there, and a `[0] * 10**10` allocation ran until the timeout. A watchdog in the parent process now kills the child as soon as it passes 512 MB.
 - The regex that strips units from option text ("12 km/h") could backtrack exponentially on crafted input. Option text comes from the LLM, so that counts as a real denial-of-service risk. It's fixed with possessive quantifiers and a length cap.
 
+### Retrieval
+
+The reference index (`qgen/corpus/ingest.py`, `qgen/retrieval.py`) holds 3,508 AQuA-RAT problems and 26 short concept notes I wrote, one per subtopic. It is stored in Chroma and embedded locally with `bge-small-en-v1.5` through fastembed. Running locally keeps it free and offline, and it doesn't use up the LLM's rate limit.
+
+The index does three jobs:
+
+- **Exemplars.** The generator sees three nearby AQuA problems as style references.
+- **Grounding.** The concept notes give the formulas for the subtopic.
+- **Duplicate detection.** Every generated question is compared with the nearest AQuA problems and with questions generated earlier.
+
+Two things bit me here:
+
+- Chroma's `..._with_relevance_scores` search over a cosine collection returns a *distance*, where lower means closer. I was ranking by it as if it were a similarity, so a seating question ranked above its own paraphrase. I caught it by recomputing cosine with numpy (0.893 against the 0.107 the library reported). The fix converts with `1 - distance`.
+- About 1 in 60 AQuA records write options as `A)A)12`. The parser now strips the repeated letter.
+
+### Duplicates
+
+I combine two signals because neither works on its own. I measured them on the real index:
+
+| probe | cosine | text overlap | result |
+|---|---|---|---|
+| exact copy | 1.00 | 1.00 | reject |
+| paraphrase | 0.93 | 0.75 | review |
+| same problem, numbers changed | 0.86 | 0.96 | reject |
+| different problem, same topic | 0.84 | 0.60 | pass |
+| different problem, very close subject | 0.92 | 0.78 | review |
+
+Cosine alone can't tell a paraphrase (0.93) apart from a genuinely different question on the same subject (0.92), and it misses number-swapped clones (0.86). Token-set overlap from rapidfuzz catches the clones. So near-copies are rejected, and anything that is only similar goes to a person with the matching question attached.
+
+The last row is a false positive I accept for now, because a reviewer dismisses it in seconds. These thresholds are starting values. I'll tune them on seeded paraphrases in the evaluation.
+
+### Generation (`qgen/generate.py`)
+
+`plan_specs` spreads a batch evenly. With 30 questions, every topic gets 6 and every difficulty gets 10, and about a quarter are TITA. It takes a seed, so the same batch can be rebuilt.
+
+The prompt contains:
+
+- the difficulty rubric
+- the format rules
+- what the sandbox allows, so `solution_code` will actually run
+
+The AQuA exemplars and the concept notes are wrapped in tags, the prompt says to treat them as data, and any tag inside them that could close the fence early is removed. AQuA is downloaded text, so I treat it like any other untrusted input.
+
+### Answer key (`qgen/validate/answer_key.py`)
+
+There are two independent signals:
+
+- **Code.** The question's own `solution_code`, run in the sandbox.
+- **Blind solve.** A separate LLM call that sees the question and options but not the key.
+
+| code says | blind solve says | result |
+|---|---|---|
+| key is right | key is right | pass |
+| key is right | key is wrong | review |
+| key is wrong | key is right | review |
+| key is wrong | key is wrong | **reject**, naming the option the code actually matches |
+| no usable value | either | review |
+
+The key is rejected only when both signals agree it's wrong, because a single dissent could be either side slipping.
+
+Values are compared at the precision the option is printed with. `33.33%` matches 100/3 but `33.4` doesn't, while exact forms like `1/3` and `2√3` use a tight tolerance.
+
+### Judges (`qgen/validate/judges.py`)
+
+Three LLM judges each return a small structured verdict, and code turns the verdict into flags. That keeps the thresholds in Python, so making a check stricter doesn't mean rewording a prompt.
+
+- **Ambiguity.** If the sandboxed value matches two options, the question is rejected whatever the judge says. Otherwise the judge looks for missing facts and phrases with two readings, and any problem it finds goes to review.
+- **Difficulty.** The judge counts steps and concepts and then picks a level. One level off from the target is recorded as information; two levels off goes to review.
+- **Explanation.** Correctness, completeness and clarity are each scored 1–5. Any score of 2 or lower goes to review, and so does an explanation that doesn't end at the keyed answer.
+
+### Pipeline and CLI
+
+`qgen/pipeline.py` runs the steps above in order:
+
+- A structural failure stops early, so it costs no LLM calls.
+- The solution code runs once, and both the answer-key and ambiguity checks use its result.
+- A check that crashes becomes a `check_error` warning. A crash never turns into a silent pass.
+- Within a batch, questions that weren't rejected join the bank, so the next ones are checked against them.
+
 ## Setup
 
 You need Python 3.12. Several dependencies don't publish wheels for newer Pythons yet.
@@ -38,11 +135,50 @@ You need Python 3.12. Several dependencies don't publish wheels for newer Python
 python3.12 -m venv .venv
 source .venv/bin/activate
 pip install -e "backend[dev]"
-cp .env.example .env   # then add your free Gemini key
+cp .env.example .env
 ```
+
+### LLM key
+
+**Gemini (the default, free).** Create a key at <https://aistudio.google.com/apikey> and put it in `.env` as `GOOGLE_API_KEY=...`. Keep the key in `.env` only; that file is git-ignored.
+
+**Any OpenAI-compatible API.** The other provider is OpenAI's own API or any service that speaks its protocol. OpenRouter and Groq both have free models. Set these values in `.env`:
+
+```
+LLM_PROVIDER=openai
+OPENAI_API_KEY=...
+OPENAI_MODEL=...                                # e.g. a model id from the provider's list
+OPENAI_BASE_URL=https://openrouter.ai/api/v1    # leave empty for OpenAI itself
+```
+
+**Tracing (optional).** Langfuse tracing switches on when `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` are set.
+
+### Running it
+
+```bash
+qgen doctor                 # provider, whether the key is set, sandbox, index size; no LLM call
+qgen ingest                 # downloads AQuA-RAT (~3.5k problems) and builds the index, ~1 min
+qgen generate --n 30        # writes backend/var/runs/batch-n30-seed7.jsonl
+qgen validate <batch.jsonl> # re-runs every check on an earlier batch
+```
+
+Each question costs five LLM calls: generate, blind solve, and the three judges. The client limits itself to `LLM_REQUESTS_PER_MINUTE` (default 8), so 30 questions take about 20 minutes on the free tier. Responses are cached on disk by prompt, model and settings, so a second run costs nothing. Results are written one line at a time, so a run cut short by a quota error keeps what it already made.
 
 ## Running the tests
 
 ```bash
 cd backend && pytest
 ```
+
+The tests use a scripted fake LLM, so they need no key and make no network calls. The retrieval tests use the real embedding model and Chroma, and download the model (67 MB) the first time they run.
+
+## Data and licences
+
+- **AQuA-RAT**: Ling et al., *Program Induction by Rationale Generation*, 2017. Copyright 2017 Google, Apache License 2.0, from <https://github.com/google-deepmind/AQuA>. I use the test and dev splits and the first 3,000 train records. The data is downloaded by `qgen ingest` and is not stored in this repo.
+- **Concept notes** (`backend/data/concept_notes/`): written by me for this project.
+
+## Known limitations so far
+
+- The generator, the blind solver and the judges are all the same model family, so their mistakes can line up. The sandboxed solution code is the one signal that doesn't come from the model, which is why the answer-key check keeps it separate.
+- The duplicate thresholds come from a handful of probes. They haven't been tuned on a proper set yet.
+- On the free tier, Google may use the prompts. Everything sent is public material.
