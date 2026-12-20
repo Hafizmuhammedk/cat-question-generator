@@ -39,6 +39,9 @@ def tita(answer: str = "25"):
         (2 * 3**0.5, "2√3", True),
         (25.0, "twenty", False),
         (float("nan"), "25", False),
+        (2.55, "2.6", False),  # rounds to 2.5: only one of 2.5 / 2.6 may match
+        (1.5 * 3**0.5 + 0.04, "1.5√3", False),  # decimals in a coefficient aren't rounding
+        (2.5 * 3.14159265, "2.5π", True),
     ],
 )
 def test_value_matches_respects_printed_precision(value, shown, expected):
@@ -96,6 +99,12 @@ def test_non_numeric_options_leave_the_code_unverified():
     question = make_question(options=("x = 1", "x = 2", "x = 3", "x = 4"), answer="B")
     result = check_answer_key(question, SandboxResult(ok=True, value=2.0), solver("n/a", "B"))
     assert codes(result) == {"code_unverified": Severity.WARN}
+
+
+def test_tita_key_must_match_exactly():
+    # TITA is typed in, so 2.5 is not "close enough" to 2.54.
+    result = check_answer_key(tita("2.5"), SandboxResult(ok=True, value=2.54), solver("2.54"))
+    assert codes(result) == {"wrong_key": Severity.FAIL}
 
 
 def test_tita_compares_values_directly():

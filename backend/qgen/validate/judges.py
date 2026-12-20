@@ -12,6 +12,7 @@ matter what any judge says.
 
 from pydantic import BaseModel, Field
 
+from qgen.fencing import unfence
 from qgen.llm import StructuredLLM
 from qgen.schemas import CheckResult, Difficulty, Flag, GeneratedQuestion, Severity
 from qgen.taxonomy import DIFFICULTY_RUBRIC
@@ -141,12 +142,8 @@ def _explanation_prompt(question: GeneratedQuestion) -> str:
         "Grade the worked explanation of this CAT Quant question. Score each criterion from "
         "1 (poor) to 5 (excellent), and check whether the explanation ends at exactly the "
         f"keyed answer. {_FENCE_NOTE}\n\n{render_question(question, include_key=True)}\n\n"
-        f"<explanation>\n{_strip_tag(question.explanation)}\n</explanation>"
+        f"<explanation>\n{unfence(question.explanation)}\n</explanation>"
     )
-
-
-def _strip_tag(text: str) -> str:
-    return text.replace("</explanation>", "[tag removed]")
 
 
 def _flag(code: str, severity: Severity, message: str) -> Flag:

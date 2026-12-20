@@ -20,6 +20,7 @@ from collections.abc import Sequence
 
 from pydantic import BaseModel, Field
 
+from qgen.fencing import unfence
 from qgen.llm import StructuredLLM
 from qgen.numeric import numbers_equal, parse_number
 from qgen.schemas import CheckResult, Flag, GeneratedQuestion, QuestionType, Severity
@@ -28,6 +29,7 @@ from qgen.validate.structural import OPTION_LETTERS, answer_index
 
 CHECK = "answer_key"
 _DECIMALS = re.compile(r"\d\.(\d+)")
+_EXACT_FORM = re.compile(r"√|π|sqrt|\bpi\b|\d\s*/\s*\d", re.IGNORECASE)
 
 
 class BlindSolution(BaseModel):
@@ -77,13 +79,13 @@ def blind_solve_prompt(question: GeneratedQuestion) -> str:
 
 
 def render_question(question: GeneratedQuestion, *, include_key: bool) -> str:
-    lines = [f"<question>\n{_unfence(question.stem)}"]
+    lines = [f"<question>\n{unfence(question.stem)}"]
     lines += [
-        f"{letter}) {_unfence(text)}"
+        f"{letter}) {unfence(text)}"
         for letter, text in zip(OPTION_LETTERS, question.options, strict=False)
     ]
     if include_key:
-        lines.append(f"Keyed answer: {_unfence(question.answer)}")
+        lines.append(f"Keyed answer: {unfence(question.answer)}")
     lines.append("</question>")
     return "\n".join(lines)
 
@@ -94,19 +96,21 @@ def matching_options(value: float | None, options: Sequence[str]) -> list[int]:
     return [i for i, option in enumerate(options) if value_matches(value, option)]
 
 
-def value_matches(value: float, shown: str) -> bool:
+def value_matches(value: float, shown: str, *, rounded: bool = True) -> bool:
     """Does a computed value match a number as it is printed?
 
-    Options are rounded for display ("33.33%"), so allow half a unit in the last
-    printed decimal place. Integers and exact forms like "1/3" or "2√3" have
-    no printed decimals and use the normal tight tolerance.
+    MCQ options are rounded for display ("33.33%"), so the value matches when it
+    rounds to the printed decimals. Rounding (rather than a +/- band) means two
+    neighbouring options like 2.5 and 2.6 can never both match. Decimals inside
+    an exact form ("1.5√3", "2.5π", "7.5/2") aren't display rounding, so those,
+    integers, and TITA answers (rounded=False) use the normal tight tolerance.
     """
     target = parse_number(shown)
     if target is None or not math.isfinite(value):
         return False
     decimals = _DECIMALS.search(shown)
-    if decimals:
-        return abs(value - target) <= 0.5 * 10 ** -len(decimals.group(1)) + 1e-12
+    if rounded and decimals and not _EXACT_FORM.search(shown):
+        return numbers_equal(round(value, len(decimals.group(1))), target)
     return numbers_equal(value, target)
 
 
@@ -115,7 +119,7 @@ def _code_verdict(question: GeneratedQuestion, code: SandboxResult) -> bool | No
     if not code.ok or code.value is None:
         return None
     if question.spec.qtype is QuestionType.TITA:
-        return value_matches(code.value, question.answer)
+        return value_matches(code.value, question.answer, rounded=False)
     if not any(parse_number(option) is not None for option in question.options):
         return None  # non-numeric options such as expressions: nothing to compare
     return answer_index(question) in matching_options(code.value, question.options)
@@ -124,7 +128,7 @@ def _code_verdict(question: GeneratedQuestion, code: SandboxResult) -> bool | No
 def _blind_agrees(question: GeneratedQuestion, blind: BlindSolution) -> bool:
     value = parse_number(blind.final_value)
     if question.spec.qtype is QuestionType.TITA:
-        return value is not None and value_matches(value, question.answer)
+        return value is not None and value_matches(value, question.answer, rounded=False)
     key = answer_index(question)
     if value is not None and key is not None and parse_number(question.options[key]) is not None:
         return value_matches(value, question.options[key])
@@ -178,10 +182,6 @@ def _wrong_key_message(question: GeneratedQuestion, value: float | None) -> str:
 
 def _letters(indices: Sequence[int]) -> list[str]:
     return [OPTION_LETTERS[i] for i in indices]
-
-
-def _unfence(text: str) -> str:
-    return re.sub(r"</?\s*question\s*>", "[tag removed]", text, flags=re.IGNORECASE)
 
 
 def _flag(code: str, severity: Severity, message: str) -> Flag:

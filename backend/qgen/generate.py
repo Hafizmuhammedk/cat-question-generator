@@ -12,13 +12,13 @@ gives a value that doesn't depend on the model's own claim.
 
 import hashlib
 import random
-import re
 from collections.abc import Sequence
 from typing import Protocol
 
 from pydantic import BaseModel, Field
 
 from qgen.corpus.ingest import ReferenceItem
+from qgen.fencing import unfence
 from qgen.llm import StructuredLLM
 from qgen.schemas import Difficulty, GeneratedQuestion, QuestionSpec, QuestionType
 from qgen.taxonomy import DIFFICULTY_RUBRIC, TOPICS
@@ -28,7 +28,6 @@ GENERATION_TEMPERATURE = 0.8
 TITA_SHARE = 0.25  # roughly a quarter of real CAT Quant is type-in-the-answer
 EXEMPLARS = 3
 NOTES = 2
-_FENCED_TAGS = re.compile(r"</?\s*(reference_questions|concept_notes)\s*>", re.IGNORECASE)
 
 
 class QuestionDraft(BaseModel):
@@ -91,7 +90,7 @@ def generate_question(
     )
     draft = llm.generate(prompt, QuestionDraft, temperature=GENERATION_TEMPERATURE)
     return GeneratedQuestion(
-        id=_question_id(spec, variant, llm.name),
+        id=_question_id(spec, variant, llm.name, draft.stem.strip()),
         spec=spec,
         stem=draft.stem.strip(),
         options=tuple(option.strip() for option in draft.options),
@@ -157,7 +156,7 @@ def _code_rules() -> str:
 def _fence(tag: str, preface: str, items: Sequence[str]) -> str:
     if not items:
         return ""
-    body = "\n\n".join(_FENCED_TAGS.sub("[tag removed]", item) for item in items)
+    body = "\n\n".join(unfence(item) for item in items)
     return f"{preface}\n<{tag}>\n{body}\n</{tag}>"
 
 
@@ -168,6 +167,8 @@ def _render_exemplar(item: ReferenceItem) -> str:
     return f"Q: {item.question}\nOptions: {options}\nAnswer: {item.correct}"
 
 
-def _question_id(spec: QuestionSpec, variant: int, model: str) -> str:
-    material = f"{spec.model_dump_json()}|{variant}|{model}"
+def _question_id(spec: QuestionSpec, variant: int, model: str, stem: str) -> str:
+    # The stem is part of the id so a regenerated question with different text
+    # can't take over an older one's bank entry or hide from the duplicate check.
+    material = f"{spec.model_dump_json()}|{variant}|{model}|{stem}"
     return "q-" + hashlib.sha1(material.encode()).hexdigest()[:10]
