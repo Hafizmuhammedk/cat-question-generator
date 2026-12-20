@@ -201,3 +201,13 @@ def test_blind_solvers_code_runs_in_the_sandbox_too():
     assert all(code.startswith(SOLUTION_PRELUDE) for code in ran)
     answer_key = next(r for r in report.results if r.check == "answer_key")
     assert answer_key.evidence["blind_basis"] == "code"
+
+
+def test_prelude_covers_the_imports_solutions_skip():
+    from qgen.validate.sandbox import run_solution
+
+    result = run_solution(
+        SOLUTION_PRELUDE + "answer = int(sympy.sqrt(289 - 64)) * 2 + lcm(4, 6) - math.floor(1.5)\n"
+    )
+    assert result.ok, result.error
+    assert result.value == 30 + 12 - 1

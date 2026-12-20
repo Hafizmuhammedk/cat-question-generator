@@ -41,6 +41,7 @@ log = logging.getLogger(__name__)
 # the sandbox allowlist, and the stored solution_code stays as the model wrote it.
 SOLUTION_PRELUDE = (
     "import math\n"
+    "import sympy\n"
     "from fractions import Fraction\n"
     "from math import comb, factorial, gcd, lcm, log, perm, sqrt\n"
     "from sympy import Eq, Rational, solve, symbols\n"
