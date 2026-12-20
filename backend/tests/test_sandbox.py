@@ -1,10 +1,12 @@
 import math
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
-from qgen.validate.sandbox import find_violations, run_solution
+from qgen.validate.sandbox import _memory_used, find_violations, run_solution
 
 
 def test_runs_plain_arithmetic():
@@ -70,10 +72,20 @@ def test_infinite_loop_times_out():
 
 
 def test_memory_bomb_is_stopped_by_the_memory_limit_not_the_timeout():
-    # macOS ignores RLIMIT_AS, so this relies on the parent's RSS watchdog.
+    # macOS ignores RLIMIT_AS, so this relies on the parent's watchdog. It used
+    # to read RSS, which macOS keeps low by compressing the bomb's pages under
+    # memory pressure, so under load the bomb ran until the timeout instead.
+    started = time.monotonic()
     result = run_solution("big = [0] * (10 ** 10)\nanswer = 1", timeout_s=30)
     assert not result.ok
     assert "memory" in result.error.lower()
+    assert time.monotonic() - started < 10
+
+
+def test_memory_reading_of_a_finished_process_is_none():
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    assert _memory_used(child.pid) is None
 
 
 def test_runtime_error_is_reported():

@@ -21,6 +21,8 @@ QGEN_ALLOW_UNSANDBOXED=1 there.
 """
 
 import ast
+import ctypes
+import ctypes.util
 import json
 import os
 import shutil
@@ -235,19 +237,61 @@ def _watch(process: subprocess.Popen[str], timeout_s: float) -> str | None:
     """
     deadline = time.monotonic() + timeout_s
     limit_bytes = MEMORY_LIMIT_MB * 1024 * 1024
-    watched = psutil.Process(process.pid)
 
     while process.poll() is None:
         if time.monotonic() > deadline:
             return f"timed out after {timeout_s:g}s"
-        try:
-            rss = watched.memory_info().rss
-        except psutil.NoSuchProcess:
+        used = _memory_used(process.pid)
+        if used is None:
             break
-        if rss > limit_bytes:
+        if used > limit_bytes:
             return f"stopped: used more than {MEMORY_LIMIT_MB} MB of memory"
         time.sleep(WATCH_INTERVAL_S)
     return None
+
+
+class _RUsageInfoV0(ctypes.Structure):
+    """struct rusage_info_v0 from <libproc.h>."""
+
+    _fields_ = [("ri_uuid", ctypes.c_uint8 * 16)] + [
+        (name, ctypes.c_uint64)
+        for name in (
+            "ri_user_time",
+            "ri_system_time",
+            "ri_pkg_idle_wkups",
+            "ri_interrupt_wkups",
+            "ri_pageins",
+            "ri_wired_size",
+            "ri_resident_size",
+            "ri_phys_footprint",
+            "ri_proc_start_abstime",
+            "ri_proc_exit_abstime",
+        )
+    ]
+
+
+_LIBPROC = ctypes.CDLL(ctypes.util.find_library("proc")) if sys.platform == "darwin" else None
+
+
+def _memory_used(pid: int) -> int | None:
+    """Bytes the child is using, or None once it has gone.
+
+    On macOS this is the physical footprint, the number Activity Monitor shows.
+    RSS is not enough there: under memory pressure macOS compresses and swaps
+    the child's pages, so RSS of a `[0] * 10**10` bomb peaks near 800 MB and then
+    falls while the process keeps writing gigabytes. The footprint counts
+    compressed memory and keeps climbing. Linux has a working RLIMIT_AS in the
+    harness, so RSS is a fine second line there.
+    """
+    if _LIBPROC is not None:
+        info = _RUsageInfoV0()
+        if _LIBPROC.proc_pid_rusage(pid, 0, ctypes.byref(info)) != 0:  # 0 = RUSAGE_INFO_V0
+            return None
+        return info.ri_phys_footprint
+    try:
+        return psutil.Process(pid).memory_info().rss
+    except psutil.NoSuchProcess:
+        return None
 
 
 def _exit_reason(returncode: int) -> str:

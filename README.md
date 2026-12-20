@@ -45,7 +45,7 @@ Three things I found while testing the sandbox are worth recording:
 
   Each is now a regression test. The lesson is that a pure-Python sandbox only slows an attacker down, so the OS sandbox is the layer I actually rely on.
 
-- macOS ignores `RLIMIT_AS`, so the memory limit I first wrote did nothing there, and a `[0] * 10**10` allocation ran until the timeout. A watchdog in the parent process now kills the child as soon as it passes 512 MB.
+- macOS ignores `RLIMIT_AS`, so the memory limit I first wrote did nothing there, and a `[0] * 10**10` allocation ran until the timeout. A watchdog in the parent process now kills the child as soon as it passes 512 MB. The watchdog first read RSS, and that only held up on an idle machine. Under load, macOS compresses the bomb's pages, so RSS peaked near 800 MB and then *fell* while the process kept writing gigabytes, and the bomb lived until the timeout. It now reads the physical footprint, the figure Activity Monitor shows, which counts compressed memory.
 - The regex that strips units from option text ("12 km/h") could backtrack exponentially on crafted input. Option text comes from the LLM, so that counts as a real denial-of-service risk. It's fixed with possessive quantifiers and a length cap.
 
 ### Retrieval
