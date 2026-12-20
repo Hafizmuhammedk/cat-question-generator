@@ -36,7 +36,7 @@ MAX_RATIONALE_CHARS = 3_000
 MAX_LINE_BYTES = 20_000
 DOWNLOAD_TIMEOUT_S = 60
 _BATCH = 256
-_OPTION = re.compile(r"^\s*([A-E])\s*\)\s*(.*)$", re.DOTALL)
+_OPTION = re.compile(r"^\s*([A-E])\s*\)\s*(?:\1\s*\)\s*)?(.*)$", re.DOTALL)
 
 
 @dataclass(frozen=True)

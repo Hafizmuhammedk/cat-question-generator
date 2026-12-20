@@ -20,6 +20,13 @@ def test_parses_a_valid_record_and_strips_option_letters():
     assert item.correct == "B"
 
 
+def test_doubled_option_prefix_is_stripped():
+    # About 1 in 60 AQuA train records repeat the letter: "A)A)12".
+    doubled = {**GOOD, "options": ["A)A)6", "B) B)8", "C)C)10", "D)D)12", "E)E)None"]}
+    item = parse_aqua_line(json.dumps(doubled), "aqua-train-9")
+    assert item.options == ("6", "8", "10", "12", "None")
+
+
 @pytest.mark.parametrize(
     "line",
     [
