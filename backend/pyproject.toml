@@ -4,10 +4,22 @@ version = "0.1.0"
 description = "CAT Quant question generation and validation prototype"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "fastembed>=0.10",
+    "langchain-chroma>=1.2",
+    "langchain-core>=1.9",
+    "langchain-google-genai>=4.6",
+    "langchain-openai>=1.8",
+    "langfuse>=5.3",
     "psutil>=6.0",
     "pydantic>=2.9",
+    "python-dotenv>=1.2",
+    "rapidfuzz>=4.0",
     "sympy>=1.13",
+    "typer>=0.29",
 ]
+
+[project.scripts]
+qgen = "qgen.cli:app"
 
 [project.optional-dependencies]
 dev = [
