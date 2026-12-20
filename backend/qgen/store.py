@@ -51,6 +51,10 @@ MAX_PAGE = 200
 _QUEUE_ORDER = {Decision.NEEDS_REVIEW: 0, Decision.AUTO_REJECT: 1, Decision.AUTO_PASS: 2}
 
 
+class InvalidReview(ValueError):
+    """The review is well-formed but doesn't fit the question it's for."""
+
+
 class QuestionNotFound(LookupError):
     pass
 
@@ -95,6 +99,8 @@ class ReviewRow(Base):
     explanation_score: Mapped[int]
     notes: Mapped[str] = mapped_column(Text, default="")
     reviewer: Mapped[str] = mapped_column(String(50))
+    # Stored as the reviewer typed it. Its solution_code is untrusted like any
+    # other: anything that runs it later must go through the sandbox.
     edited_question: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
@@ -214,7 +220,7 @@ class Store:
 
     def add_review(self, question_id: str, review: ReviewIn) -> Review:
         if review.edited_question is not None and review.edited_question.id != question_id:
-            raise ValueError("an edit must keep the same question id")
+            raise InvalidReview("an edit must keep the same question id")
         with self._session.begin() as session:
             if session.get(QuestionRow, question_id) is None:
                 raise QuestionNotFound(question_id)

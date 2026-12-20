@@ -24,7 +24,7 @@ def client(tmp_path):
         batch, [record("q-pass", Decision.AUTO_PASS), record("q-review", Decision.NEEDS_REVIEW)]
     )
     store.load_batch(batch)
-    return TestClient(create_app(store))
+    return TestClient(create_app(store), base_url="http://127.0.0.1:8000")
 
 
 def test_health(client):
@@ -99,3 +99,23 @@ def test_cors_allows_only_the_dev_console(client):
         headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "POST"},
     )
     assert "access-control-allow-origin" not in other.headers
+
+
+def test_rejects_a_foreign_host_header(client):
+    # A DNS-rebinding page reaches 127.0.0.1 but still sends its own hostname.
+    response = client.get("/api/questions", headers={"Host": "evil.example"})
+    assert response.status_code == 400
+
+
+def test_localhost_is_an_accepted_host(client):
+    assert client.get("/api/health", headers={"Host": "localhost:8000"}).status_code == 200
+
+
+def test_rejects_an_oversized_body(client):
+    padding = "x" * (300 * 1024)
+    response = client.post(
+        "/api/questions/q-pass/reviews",
+        content=f'{{"notes": "{padding}"}}',
+        headers={"Content-Type": "application/json"},
+    )
+    assert response.status_code == 413
