@@ -59,6 +59,15 @@ class SandboxResult:
     error: str | None = None
 
 
+def sandbox_backend() -> str | None:
+    """Which OS-level isolation solution code will run under, or None if it will be refused."""
+    if _SANDBOX_EXEC is not None:
+        return "macOS sandbox-exec"
+    if os.environ.get(ALLOW_UNSANDBOXED_ENV) == "1":
+        return f"none ({ALLOW_UNSANDBOXED_ENV}=1, container assumed)"
+    return None
+
+
 def find_violations(code: str) -> list[str]:
     if len(code) > MAX_CODE_CHARS:
         return [f"code is longer than {MAX_CODE_CHARS} characters"]
