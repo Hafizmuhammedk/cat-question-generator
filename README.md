@@ -108,7 +108,7 @@ There are two independent signals:
 
 The key is rejected only when both signals agree it's wrong, because a single dissent could be either side slipping.
 
-Values are compared at the precision the option is printed with. `33.33%` matches 100/3 but `33.4` doesn't, while exact forms like `1/3` and `2√3` use a tight tolerance.
+MCQ values match an option when they round to it as printed: `33.33%` matches 100/3 but `33.4` doesn't, and 2.55 can match 2.5 or 2.6 but never both. Exact forms like `1/3` and `2√3` use a tight tolerance. TITA answers are typed in, so they must match exactly.
 
 ### Judges (`qgen/validate/judges.py`)
 
@@ -162,7 +162,7 @@ qgen generate --n 30        # writes backend/var/runs/batch-n30-seed7.jsonl
 qgen validate <batch.jsonl> # re-runs every check on an earlier batch
 ```
 
-Each question costs five LLM calls: generate, blind solve, and the three judges. The client limits itself to `LLM_REQUESTS_PER_MINUTE` (default 8), so 30 questions take about 20 minutes on the free tier. Responses are cached on disk by prompt, model and settings, so a second run costs nothing. Results are written one line at a time, so a run cut short by a quota error keeps what it already made.
+Each question costs five LLM calls: generate, blind solve, and the three judges. The client limits itself to `LLM_REQUESTS_PER_MINUTE` (default 8), so 30 questions take about 20 minutes on the free tier. Responses are cached on disk by prompt, model and settings, so a second run costs nothing. Results go to a `.part` file one line at a time and replace the target only when the run finishes. A run cut short by a quota error keeps what it made in the `.part` file and leaves any earlier batch alone.
 
 ## Running the tests
 
@@ -180,5 +180,6 @@ The tests use a scripted fake LLM, so they need no key and make no network calls
 ## Known limitations so far
 
 - The generator, the blind solver and the judges are all the same model family, so their mistakes can line up. The sandboxed solution code is the one signal that doesn't come from the model, which is why the answer-key check keeps it separate.
+- `qgen ingest` rebuilds the index in place. An interrupted ingest that leaves it empty is caught and refused, but one interrupted halfway leaves a partial index.
 - The duplicate thresholds come from a handful of probes. They haven't been tuned on a proper set yet.
 - On the free tier, Google may use the prompts. Everything sent is public material.
