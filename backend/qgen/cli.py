@@ -10,12 +10,15 @@ import os
 from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 
-from qgen.config import ConfigError, Settings, load_settings
+from qgen.config import REPO_ROOT, ConfigError, Settings, load_settings
 from qgen.pipeline import Outcome
+
+if TYPE_CHECKING:
+    from qgen.store import Store
 
 app = typer.Typer(help="Generate and validate CAT Quant questions.", no_args_is_help=True)
 
@@ -126,6 +129,41 @@ def validate(
             yield Outcome(spec=question.spec, question=question, report=report)
 
     _write_outcomes(out, outcomes())
+
+
+@app.command()
+def load(
+    source: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    batch: Annotated[
+        str | None, typer.Option(help="Batch name; defaults to the file name.")
+    ] = None,
+) -> None:
+    """Load a validated batch into the review database (safe to repeat)."""
+    count = _store(_settings()).load_batch(source, batch)
+    typer.echo(f"loaded {count} questions from {source.name}")
+
+
+@app.command()
+def serve(
+    port: Annotated[int, typer.Option(min=1024, max=65535)] = 8000,
+) -> None:
+    """Run the review API on 127.0.0.1, plus the built console if there is one."""
+    import uvicorn
+
+    from qgen.api import create_app
+
+    settings = _settings()
+    console = REPO_ROOT / "frontend" / "dist"
+    api = create_app(_store(settings), static_dir=console)
+    where = f"http://127.0.0.1:{port}"
+    typer.echo(f"API {where}/api/docs" + (f"  console {where}/" if console.is_dir() else ""))
+    uvicorn.run(api, host="127.0.0.1", port=port, log_level="warning")
+
+
+def _store(settings: Settings) -> "Store":
+    from qgen.store import Store
+
+    return Store(settings.data_dir / "qgen.db")
 
 
 def _write_outcomes(path: Path, outcomes: Iterable[Outcome]) -> None:

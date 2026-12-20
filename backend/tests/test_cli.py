@@ -114,3 +114,16 @@ def test_quota_stop_says_how_to_resume(env, tmp_path):
     records = [json.loads(line) for line in batch.read_text().splitlines()]
     assert len(records) < 3  # stopped early
     assert "quota" in records[-1]["error"] and records[-1]["question"]  # work kept
+
+
+def test_load_puts_a_batch_in_the_review_database(env, tmp_path):
+    _fake_backends(env)
+    batch = tmp_path / "batch.jsonl"
+    runner.invoke(cli.app, ["generate", "--n", "2", "--out", str(batch)])
+    first = runner.invoke(cli.app, ["load", str(batch)])
+    again = runner.invoke(cli.app, ["load", str(batch)])
+    assert first.exit_code == 0 and "loaded 2 questions" in first.output
+    assert "loaded 2 questions" in again.output  # repeatable, no duplicates
+    from qgen.store import Store
+
+    assert Store(tmp_path / "qgen.db").list_questions().total == 2
