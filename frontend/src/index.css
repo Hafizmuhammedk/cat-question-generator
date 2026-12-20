@@ -262,8 +262,7 @@ button.danger {
 }
 
 .queue-row[aria-current='true'] {
-  background: var(--surface);
-  box-shadow: inset 3px 0 0 var(--accent);
+  background: var(--accent-soft);
 }
 
 .queue-index {
