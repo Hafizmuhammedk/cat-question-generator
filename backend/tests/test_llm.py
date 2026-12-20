@@ -49,6 +49,8 @@ def test_openai_needs_an_explicit_model(tmp_path):
         {"LLM_PROVIDER": "claude"},
         {"LLM_REQUESTS_PER_MINUTE": "0"},
         {"LLM_REQUESTS_PER_MINUTE": "x"},
+        {"LLM_REQUESTS_PER_MINUTE": "nan"},
+        {"LLM_REQUESTS_PER_MINUTE": "inf"},
     ],
 )
 def test_bad_settings_fail_with_a_clear_error(tmp_path, env):
@@ -69,6 +71,14 @@ def test_build_llm_explains_where_to_get_a_missing_key(tmp_path):
 def test_build_llm_does_not_touch_the_network(tmp_path):
     llm = build_llm(settings(tmp_path), env={"GOOGLE_API_KEY": "test-key"})
     assert llm.name == f"gemini:{DEFAULT_GEMINI_MODEL}"
+
+
+def test_cache_namespace_separates_openai_compatible_endpoints(tmp_path):
+    def named(base_url):
+        s = settings(tmp_path, LLM_PROVIDER="openai", OPENAI_MODEL="m", OPENAI_BASE_URL=base_url)
+        return build_llm(s, env={"OPENAI_API_KEY": "test-key"}).name
+
+    assert named("https://openrouter.ai/api/v1") != named("https://api.groq.com/openai/v1")
 
 
 # --- cache ---

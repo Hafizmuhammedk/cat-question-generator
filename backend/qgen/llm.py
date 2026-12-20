@@ -16,6 +16,7 @@ import hashlib
 import json
 import logging
 import os
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol, TypeVar
@@ -106,7 +107,7 @@ class CachedLLM:
 
         result = self._inner.generate(prompt, schema, temperature=temperature)
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
+        tmp = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
         tmp.write_text(result.model_dump_json())
         tmp.replace(path)  # atomic, so a crash never leaves half a file behind
         return result
@@ -166,10 +167,15 @@ def build_llm(settings: Settings, env: Mapping[str, str] | None = None) -> Struc
                 rate_limiter=limiter,
             )
 
-    inner = LangChainLLM(
-        f"{settings.provider}:{settings.model}", factory, callbacks=_tracing_callbacks(settings)
-    )
+    inner = LangChainLLM(_model_label(settings), factory, callbacks=_tracing_callbacks(settings))
     return CachedLLM(inner, settings.cache_dir)
+
+
+def _model_label(settings: Settings) -> str:
+    """Also the cache namespace, so two endpoints serving the same model name don't share."""
+    if settings.openai_base_url and settings.provider == "openai":
+        return f"openai@{settings.openai_base_url}:{settings.model}"
+    return f"{settings.provider}:{settings.model}"
 
 
 def _tracing_callbacks(settings: Settings) -> list[Any]:

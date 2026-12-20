@@ -5,6 +5,7 @@ read GOOGLE_API_KEY / OPENAI_API_KEY from the environment themselves, so the
 keys can't end up in a repr, a log line or a cache file.
 """
 
+import math
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -82,6 +83,6 @@ def _positive_float(env: Mapping[str, str], name: str) -> float:
         value = float(raw)
     except ValueError as exc:
         raise ConfigError(f"{name} must be a number, got {raw!r}.") from exc
-    if value <= 0:
+    if not math.isfinite(value) or value <= 0:
         raise ConfigError(f"{name} must be greater than 0, got {value}.")
     return value

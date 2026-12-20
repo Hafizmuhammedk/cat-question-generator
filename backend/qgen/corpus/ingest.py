@@ -104,7 +104,8 @@ def fetch_aqua_split(raw_dir: Path, split: str, max_lines: int | None) -> Path:
     """
     if split not in AQUA_SPLITS:
         raise ValueError(f"unknown AQuA split {split!r}")
-    dest = raw_dir / f"aqua_{split}.jsonl"
+    # The limit is in the name so a larger --train-limit downloads again.
+    dest = raw_dir / f"aqua_{split}_{max_lines or 'all'}.jsonl"
     if dest.exists():
         return dest
 
