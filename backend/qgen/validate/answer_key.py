@@ -14,6 +14,7 @@ so their mistakes can line up; that is why the code result is kept separate
 instead of being folded into one LLM verdict.
 """
 
+import ast
 import math
 import re
 from collections.abc import Sequence
@@ -30,6 +31,11 @@ from qgen.validate.structural import OPTION_LETTERS, answer_index
 CHECK = "answer_key"
 _DECIMALS = re.compile(r"\d\.(\d+)")
 _EXACT_FORM = re.compile(r"√|π|sqrt|\bpi\b|\d\s*/\s*\d", re.IGNORECASE)
+_NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
+# Numbers a solution may use without them appearing in the question: small counts
+# and coefficients, plus unit and calendar constants (km/h = 5/18 m/s, 365 days...).
+SMALL_INTEGER = 12
+UNIT_CONSTANTS = frozenset({18, 24, 60, 100, 180, 360, 365, 1000, 3600})
 
 
 class BlindSolution(BaseModel):
@@ -45,7 +51,10 @@ def check_answer_key(
     question: GeneratedQuestion, code: SandboxResult, llm: StructuredLLM
 ) -> CheckResult:
     blind = llm.generate(blind_solve_prompt(question), BlindSolution, temperature=0.0)
-    code_verdict = _code_verdict(question, code)
+    foreign = foreign_numbers(question.solution_code, question.stem, question.options)
+    # Code built on other numbers than the question's proves nothing about the key.
+    # The generator does this: it bends its code to reach the key it already chose.
+    code_verdict = None if foreign else _code_verdict(question, code)
     blind_agrees = _blind_agrees(question, blind)
 
     evidence = {
@@ -58,10 +67,16 @@ def check_answer_key(
         "blind_value": blind.final_value,
         "blind_choice": blind.choice,
         "blind_agrees": blind_agrees,
+        "code_foreign_numbers": foreign,
     }
+    if foreign:
+        listed = ", ".join(f"{n:g}" for n in foreign)
+        unverified = f"it uses numbers that are not in the question ({listed})"
+    else:
+        unverified = code.error or "its result can't be compared with the options"
     return CheckResult(
         check=CHECK,
-        flags=tuple(_flags(question, code, code_verdict, blind_agrees)),
+        flags=tuple(_flags(question, code, code_verdict, blind_agrees, unverified)),
         evidence=evidence,
     )
 
@@ -88,6 +103,40 @@ def render_question(question: GeneratedQuestion, *, include_key: bool) -> str:
         lines.append(f"Keyed answer: {unfence(question.answer)}")
     lines.append("</question>")
     return "\n".join(lines)
+
+
+def foreign_numbers(code: str, stem: str, options: Sequence[str]) -> list[float]:
+    """Numbers in the solution code that the question never mentions.
+
+    Small integers and unit constants are allowed. Anything else should come
+    from the stem or the options; if it doesn't, the code solved some other
+    problem.
+    """
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return []  # the sandbox reports the syntax error itself
+    stem_numbers = [float(n.replace(",", "")) for n in _NUMBER.findall(stem)]
+    known = [v for v in (parse_number(o) for o in options) if v is not None]
+    for k in stem_numbers:
+        # k itself, k% as a fraction or multiplier (20% off -> 0.8), and k + 1 for
+        # Python's exclusive range() end.
+        known += [k, k / 100, 1 + k / 100, 1 - k / 100, k + 1]
+    found: list[float] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Constant) or isinstance(node.value, bool):
+            continue
+        if not isinstance(node.value, int | float):
+            continue
+        value = abs(node.value)
+        if value == int(value) and (value <= SMALL_INTEGER or value in UNIT_CONSTANTS):
+            continue
+        if value <= SMALL_INTEGER and math.isclose(value * 12, round(value * 12)):
+            continue  # halves, thirds, quarters: 0.5, 1.5, 0.25 ...
+        if any(numbers_equal(value, k) for k in known) or value in found:
+            continue
+        found.append(value)
+    return sorted(found)
 
 
 def matching_options(value: float | None, options: Sequence[str]) -> list[int]:
@@ -140,12 +189,16 @@ def _flags(
     code: SandboxResult,
     code_verdict: bool | None,
     blind_agrees: bool,
+    reason: str,
 ) -> list[Flag]:
     flags = []
     if code_verdict is None:
-        reason = code.error or "its result can't be compared with the options"
         flags.append(
-            _flag("code_unverified", Severity.WARN, f"solution code gave no usable value: {reason}")
+            _flag(
+                "code_unverified",
+                Severity.WARN,
+                f"solution code can't be used to check the key: {reason}",
+            )
         )
         if not blind_agrees:
             flags.append(

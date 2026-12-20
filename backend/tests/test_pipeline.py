@@ -132,7 +132,12 @@ def test_batch_banks_accepted_questions_and_catches_the_repeat():
 
 
 def test_generation_error_is_recorded_and_the_batch_continues():
-    calls = iter([RuntimeError("quota exceeded"), draft(stem="A different stem entirely.")])
+    calls = iter(
+        [
+            RuntimeError("quota exceeded"),
+            draft(stem="A fee goes from 200 to 250. By what percent did it rise?"),
+        ]
+    )
 
     def flaky(prompt):
         item = next(calls)

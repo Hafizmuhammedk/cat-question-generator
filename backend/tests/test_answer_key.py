@@ -4,6 +4,7 @@ from qgen.schemas import QuestionSpec, QuestionType, Severity
 from qgen.validate.answer_key import (
     BlindSolution,
     check_answer_key,
+    foreign_numbers,
     matching_options,
     value_matches,
 )
@@ -121,3 +122,57 @@ def test_blind_prompt_hides_the_key_and_fences_the_question():
     assert "Keyed answer" not in prompt
     assert prompt.count("</question>") == 1
     assert llm.calls[0][2] == 0.0
+
+
+# --- solution code must use the question's own numbers ---
+
+PENS = (
+    "Three notebooks and five pens cost Rs. 170, while five notebooks and three pens cost Rs. 210."
+)
+
+
+def test_numbers_missing_from_the_question_are_found():
+    # Real case from the first lite batch: the code swapped in 192 to reach the key.
+    code = "eq1 = Eq(3*n + 5*p, 192)\neq2 = Eq(5*n + 3*p, 192)\nanswer = 48"
+    assert foreign_numbers(code, PENS, ["Rs. 45", "Rs. 48"]) == [192]
+
+
+def test_small_counts_units_and_option_values_are_allowed():
+    stem = "A train covers 1,250 m in 50 s. Find its speed in km/h, rounded to 2.5 steps."
+    code = "answer = 1250 / 50 * 18 / 5 * 1 + 0 * 3600 + 2.5 - 2.5 + 90 - 90"
+    assert foreign_numbers(code, stem, ["90 km/h", "72 km/h"]) == []
+
+
+def test_code_that_does_not_parse_reports_nothing():
+    assert foreign_numbers("answer = (", PENS, []) == []
+
+
+def test_code_using_other_numbers_does_not_count_as_backing_the_key():
+    question = make_question(
+        stem=PENS + " What is the cost of one notebook and one pen?",
+        options=("Rs. 45", "Rs. 48", "Rs. 50", "Rs. 55"),
+        answer="B",
+        solution_code="answer = (192 + 192) / 8",
+    )
+    result = check_answer_key(question, SandboxResult(ok=True, value=48.0), solver("48", "B"))
+    assert codes(result) == {"code_unverified": Severity.WARN}
+    assert "192" in result.flags[0].message
+    assert result.evidence["code_foreign_numbers"] == [192]
+
+
+@pytest.mark.parametrize(
+    ("stem", "code", "foreign"),
+    [
+        # From the first gemini-3.5-flash-lite batch. Each of these had a wrong key
+        # that its own code "confirmed" by quietly changing a number.
+        ("Equal quantities make a new mixture of 310 litres.", "total = 315", [315]),
+        ("What is the remainder when 9^99 is divided by 13?", "pow(9, 97, 13)", [97]),
+        ("SI for 3 years is Rs. 2700 and CI for 2 years is Rs. 1836.", "P = 10000", [10000]),
+        # Same batch, legitimate code that must not be flagged.
+        ("Marked 50% above cost, then a 20% discount.", "p = 1.5 * 0.8", []),
+        ("Two circles of radii 17 cm and 25 cm.", "area = 0.5 * 17 * 25", []),
+        ("Find the sum of T_n for n = 2 to 25.", "for n in range(2, 26): pass", []),
+    ],
+)
+def test_foreign_numbers_on_real_generated_code(stem, code, foreign):
+    assert foreign_numbers(code, stem, []) == foreign
