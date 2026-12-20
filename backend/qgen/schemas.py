@@ -20,6 +20,10 @@ __all__ = [
     "GeneratedQuestion",
     "QuestionSpec",
     "QuestionType",
+    "ReasonCode",
+    "Review",
+    "ReviewAction",
+    "ReviewIn",
     "Severity",
     "ValidationReport",
 ]
@@ -92,3 +96,56 @@ class ValidationReport(Frozen):
     results: tuple[CheckResult, ...]
     decision: Decision
     reasons: tuple[str, ...] = ()
+
+
+# --- human review ---
+
+
+class ReviewAction(StrEnum):
+    APPROVE = "approve"
+    EDIT = "edit"  # approve with corrections
+    REJECT = "reject"
+
+
+class ReasonCode(StrEnum):
+    """Why a reviewer decided what they did. Fixed codes so they can be counted."""
+
+    OK = "ok"
+    WRONG_KEY = "wrong_key"
+    NO_CORRECT_OPTION = "no_correct_option"  # the true answer isn't among the options
+    AMBIGUOUS = "ambiguous"
+    DUPLICATE = "duplicate"
+    WRONG_DIFFICULTY = "wrong_difficulty"
+    WEAK_EXPLANATION = "weak_explanation"
+    BROKEN = "broken"  # unsolvable, contradictory or missing data
+    OTHER = "other"
+
+
+class ReviewIn(Frozen):
+    """One reviewer decision, plus the labels the evaluation compares against."""
+
+    action: ReviewAction
+    reason: ReasonCode
+    key_correct: bool
+    ambiguous: bool
+    true_difficulty: Difficulty
+    explanation_score: int = Field(ge=1, le=5)
+    notes: str = Field(default="", max_length=2000)
+    reviewer: str = Field(default="reviewer", min_length=1, max_length=50)
+    edited_question: GeneratedQuestion | None = None
+
+    @model_validator(mode="after")
+    def _action_matches_details(self) -> "ReviewIn":
+        if self.action is ReviewAction.EDIT and self.edited_question is None:
+            raise ValueError("an edit needs edited_question")
+        if self.action is not ReviewAction.EDIT and self.edited_question is not None:
+            raise ValueError("edited_question is only allowed with action 'edit'")
+        if self.action is ReviewAction.REJECT and self.reason is ReasonCode.OK:
+            raise ValueError("a rejection needs a reason other than 'ok'")
+        return self
+
+
+class Review(ReviewIn):
+    id: int
+    question_id: str
+    created_at: str  # ISO 8601, UTC
