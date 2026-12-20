@@ -172,6 +172,9 @@ def test_code_using_other_numbers_does_not_count_as_backing_the_key():
         ("Marked 50% above cost, then a 20% discount.", "p = 1.5 * 0.8", []),
         ("Two circles of radii 17 cm and 25 cm.", "area = 0.5 * 17 * 25", []),
         ("Find the sum of T_n for n = 2 to 25.", "for n in range(2, 26): pass", []),
+        # Second batch: false positives that turned a wrong key into mere review.
+        ("Sold at a profit of 30%, resold at a loss of 20%.", "c = 2080 / (130 * 80)", [2080]),
+        ("Find the greatest 4-digit number divisible by 12.", "k = (9999 - 7) // 12", []),
     ],
 )
 def test_foreign_numbers_on_real_generated_code(stem, code, foreign):

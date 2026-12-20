@@ -36,6 +36,8 @@ _NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
 # and coefficients, plus unit and calendar constants (km/h = 5/18 m/s, 365 days...).
 SMALL_INTEGER = 12
 UNIT_CONSTANTS = frozenset({18, 24, 60, 100, 180, 360, 365, 1000, 3600})
+# Bounds that questions state in words: "greatest 4-digit number" -> 9999.
+DIGIT_BOUNDS = frozenset({99, 999, 9999, 99999})  # not 10000: a made-up principal looks the same
 
 
 class BlindSolution(BaseModel):
@@ -119,9 +121,9 @@ def foreign_numbers(code: str, stem: str, options: Sequence[str]) -> list[float]
     stem_numbers = [float(n.replace(",", "")) for n in _NUMBER.findall(stem)]
     known = [v for v in (parse_number(o) for o in options) if v is not None]
     for k in stem_numbers:
-        # k itself, k% as a fraction or multiplier (20% off -> 0.8), and k + 1 for
+        # k itself, k% as a fraction or multiplier (20% off -> 0.8 or 80), and k + 1 for
         # Python's exclusive range() end.
-        known += [k, k / 100, 1 + k / 100, 1 - k / 100, k + 1]
+        known += [k, k / 100, 1 + k / 100, 1 - k / 100, 100 + k, 100 - k, k + 1]
     found: list[float] = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Constant) or isinstance(node.value, bool):
@@ -129,7 +131,9 @@ def foreign_numbers(code: str, stem: str, options: Sequence[str]) -> list[float]
         if not isinstance(node.value, int | float):
             continue
         value = abs(node.value)
-        if value == int(value) and (value <= SMALL_INTEGER or value in UNIT_CONSTANTS):
+        if value == int(value) and (
+            value <= SMALL_INTEGER or value in UNIT_CONSTANTS or value in DIGIT_BOUNDS
+        ):
             continue
         if value <= SMALL_INTEGER and math.isclose(value * 12, round(value * 12)):
             continue  # halves, thirds, quarters: 0.5, 1.5, 0.25 ...
