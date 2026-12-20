@@ -1,0 +1,146 @@
+"""End-to-end: spec -> generate -> every check -> decision, with a scripted LLM."""
+
+from dataclasses import dataclass, field
+
+from qgen.generate import QuestionDraft
+from qgen.pipeline import run_batch, validate_question
+from qgen.retrieval import Match
+from qgen.schemas import Decision, Difficulty, QuestionSpec, Severity
+from qgen.validate.answer_key import BlindSolution
+from qgen.validate.judges import (
+    AmbiguityVerdict,
+    DifficultyVerdict,
+    ExplanationVerdict,
+    Score,
+)
+from qgen.validate.sandbox import SandboxResult
+from tests.fakes import FakeLLM
+from tests.test_structural import make_question
+
+SPEC = QuestionSpec(topic="Arithmetic", subtopic="Percentages", difficulty=Difficulty.EASY)
+GOOD = Score(score=5, note="fine")
+
+
+def draft(answer: str = "B", stem: str = "A price rises from 200 to 250. Percent rise?"):
+    return QuestionDraft(
+        stem=stem,
+        options=["20%", "25%", "30%", "50%"],
+        answer=answer,
+        explanation="50 on a base of 200 is 25%.",
+        solution_code="answer = (250 - 200) / 200 * 100",
+        concepts=["percent change"],
+        claimed_difficulty=Difficulty.EASY,
+    )
+
+
+def scripted(overrides: dict | None = None) -> FakeLLM:
+    responses = {
+        QuestionDraft: draft(),
+        BlindSolution: BlindSolution(working="...", final_value="25", choice="B"),
+        AmbiguityVerdict: AmbiguityVerdict(ambiguous=False, issues=[]),
+        DifficultyVerdict: DifficultyVerdict(
+            steps=2, concepts=1, difficulty=Difficulty.EASY, reason=""
+        ),
+        ExplanationVerdict: ExplanationVerdict(
+            correctness=GOOD, completeness=GOOD, clarity=GOOD, reaches_key=True
+        ),
+    }
+    return FakeLLM({**responses, **(overrides or {})})
+
+
+@dataclass
+class FakeBank:
+    stems: dict[str, str] = field(default_factory=dict)
+
+    def exemplars(self, spec, k=3):
+        return []
+
+    def concept_notes(self, spec, k=2):
+        return []
+
+    def nearest(self, text, k=3):
+        return [
+            Match(id=i, source="bank", text=s, similarity=1.0 if s == text else 0.2)
+            for i, s in self.stems.items()
+        ]
+
+    def add_to_bank(self, question_id, stem):
+        self.stems[question_id] = stem
+
+
+def computes(value: float):
+    return lambda code: SandboxResult(ok=True, value=value)
+
+
+def test_good_question_auto_passes_with_every_check():
+    report = validate_question(make_question(), scripted(), FakeBank(), computes(25.0))
+    assert report.decision is Decision.AUTO_PASS
+    assert [r.check for r in report.results] == [
+        "structural",
+        "answer_key",
+        "ambiguity",
+        "duplicates",
+        "difficulty",
+        "explanation",
+    ]
+
+
+def test_structural_failure_short_circuits_before_any_llm_call():
+    llm = scripted()
+    question = make_question(options=("20%", "25%", "30%"))
+    report = validate_question(question, llm, FakeBank(), computes(25.0))
+    assert report.decision is Decision.AUTO_REJECT
+    assert llm.calls == []
+
+
+def test_wrong_key_is_rejected():
+    report = validate_question(make_question(answer="C"), scripted(), FakeBank(), computes(25.0))
+    assert report.decision is Decision.AUTO_REJECT
+    assert any("matches option B" in reason for reason in report.reasons)
+
+
+def test_crashing_check_becomes_a_warning_not_a_pass():
+    def broken(prompt):
+        raise RuntimeError("judge returned junk")
+
+    llm = scripted({DifficultyVerdict: broken})
+    report = validate_question(make_question(), llm, FakeBank(), computes(25.0))
+    assert report.decision is Decision.NEEDS_REVIEW
+    difficulty = next(r for r in report.results if r.check == "difficulty")
+    assert difficulty.flags[0].code == "check_error"
+    assert difficulty.flags[0].severity is Severity.WARN
+
+
+def test_sandbox_that_raises_leaves_key_unverified():
+    def no_sandbox(code):
+        raise RuntimeError("no OS sandbox available")
+
+    report = validate_question(make_question(), scripted(), FakeBank(), no_sandbox)
+    assert report.decision is Decision.NEEDS_REVIEW
+    answer_key = next(r for r in report.results if r.check == "answer_key")
+    assert "no OS sandbox" in answer_key.flags[0].message
+
+
+def test_batch_banks_accepted_questions_and_catches_the_repeat():
+    bank = FakeBank()
+    outcomes = list(run_batch([SPEC, SPEC], scripted(), bank, computes(25.0)))
+    first, second = (o.report for o in outcomes)
+    assert first.decision is Decision.AUTO_PASS
+    assert second.decision is Decision.AUTO_REJECT  # same stem as the first
+    assert len(bank.stems) == 1
+
+
+def test_generation_error_is_recorded_and_the_batch_continues():
+    calls = iter([RuntimeError("quota exceeded"), draft(stem="A different stem entirely.")])
+
+    def flaky(prompt):
+        item = next(calls)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    outcomes = list(
+        run_batch([SPEC, SPEC], scripted({QuestionDraft: flaky}), FakeBank(), computes(25.0))
+    )
+    assert outcomes[0].question is None and "quota exceeded" in outcomes[0].error
+    assert outcomes[1].report.decision is Decision.AUTO_PASS
