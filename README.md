@@ -2,7 +2,7 @@
 
 This is a prototype that writes CAT-style Quantitative Aptitude questions with an LLM and then tries hard to prove each one wrong before a person sees it. I built it for the AthenaPrep *AI Engineer – Retrieval & Evaluation* assignment.
 
-Work in progress. I fill in this README as the pieces land. Done so far: the validation core, retrieval, generation, and every check wired into one pipeline with a CLI. Still to come: a review console, the evaluation on a labelled batch, and the report.
+Work in progress. I fill in this README as the pieces land. Done so far: the validation core, retrieval, generation, every check wired into one pipeline with a CLI, and a review console for human labels. Still to come: the evaluation on a labelled batch, and the report.
 
 ## How a question is made and checked
 
@@ -127,6 +127,18 @@ Three LLM judges each return a small structured verdict, and code turns the verd
 - A check that crashes becomes a `check_error` warning. A crash never turns into a silent pass.
 - Within a batch, questions that weren't rejected join the bank, so the next ones are checked against them.
 
+### Review store, API and console
+
+Automatic checks only get you so far. The questions that end up in `needs_review` need a person, and the evaluation needs human labels to measure the checks against. So there's a small review loop:
+
+- **Store** (`qgen/store.py`). SQLite through SQLAlchemy, in `backend/var/qgen.db`. `qgen load <batch.jsonl>` puts a validated batch in; loading the same file twice updates rather than duplicates. Reviews are append-only rows, so the history keeps every label and edit, and an edited question is stored next to the original rather than over it.
+- **API** (`qgen/api.py`). FastAPI with five routes: health, the queue (filter by decision, topic, reviewed), one question with its report and review history, add a review, and counts. Every body goes through the same Pydantic models the store uses.
+- **Console** (`frontend/`). React and Vite. A queue on the left; on the right the question, a review form, and what the pipeline found. Each review records four labels (is the key correct, is it ambiguous, the true difficulty, an explanation score from 1 to 5), an action (approve, edit, reject) and a reason code.
+
+The part I care most about is **blind labelling**, which is on by default. If the reviewer can see that the pipeline said "wrong key" before deciding, the human label stops being an independent check of the pipeline. It becomes a copy of it, and the evaluation measures nothing. So until a review is saved, the console hides the verdict, the flags, the computed values and the generator's code. It also sorts the queue by id instead of by risk and disables the decision filter, since both would leak the verdict too. After saving, everything is shown, which is when it's useful: to see what the checks caught and missed.
+
+It's a local, single-user tool, so there are no accounts. The API binds to 127.0.0.1 only, CORS allows only the Vite dev server, and the server checks the Host header. Without that last check, a web page could point its own domain at 127.0.0.1 (DNS rebinding) and post fake reviews from your browser. POST bodies are capped at 256 KB. A shared deployment would need real logins, because the reviewer name is just what the client sends.
+
 ## What the first real batches showed
 
 I ran the 30-question plan twice on `gemini-3.5-flash-lite`. It's the model whose free quota covers a full batch; Gemini 2.5 Flash is closed to new keys, and 3.5-flash and 3.7-flash ran out after three questions. The first run found problems in my pipeline as much as in the questions.
@@ -186,6 +198,17 @@ qgen doctor                 # provider, whether the key is set, sandbox, index s
 qgen ingest                 # downloads AQuA-RAT (~3.5k problems) and builds the index, ~1 min
 qgen generate --n 30        # writes backend/var/runs/batch-n30-seed7.jsonl
 qgen validate <batch.jsonl> # re-runs every check on an earlier batch
+qgen load <batch.jsonl>     # puts a validated batch in the review database
+qgen serve                  # review API on http://127.0.0.1:8000 (docs at /api/docs)
+```
+
+For the review console you also need Node 20.19+ or 22.12+:
+
+```bash
+cd frontend && npm install
+npm run dev                 # http://localhost:5173, forwards /api to qgen serve
+# or build it once, and qgen serve hosts it at http://127.0.0.1:8000/
+npm run build
 ```
 
 Each question costs five LLM calls: generate, blind solve, and the three judges. The client limits itself to `LLM_REQUESTS_PER_MINUTE` (default 4). The real constraint is Gemini's free tier, which allows 20 requests a day and 5 a minute per model, so it covers only about four questions a day. When the daily quota runs out, the batch stops straight away instead of retrying, and it tells you to rerun the same command later. Responses are cached on disk by prompt, model and settings, so a second run costs nothing. Results go to a `.part` file one line at a time and replace the target only when the run finishes. A run cut short by a quota error keeps what it made in the `.part` file and leaves any earlier batch alone.
@@ -210,3 +233,4 @@ The tests use a scripted fake LLM, so they need no key and make no network calls
 - Solution code written in the same call as the key is not independent of it; the foreign-number check only catches the obvious cases. Derived constants (e.g. 106 from (2*108 - 4)/2) are flagged too, which sends a few fine questions to review.
 - The duplicate thresholds come from a handful of probes. They haven't been tuned on a proper set yet.
 - On the free tier, Google may use the prompts. Everything sent is public material.
+- The console shows LaTeX in stems (`\frac{25}{4}`) as raw text. The model uses it now and then, and it's readable, so I haven't added a maths renderer.
