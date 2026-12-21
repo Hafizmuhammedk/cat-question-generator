@@ -2,7 +2,7 @@
 
 This is a prototype that writes CAT-style Quantitative Aptitude questions with an LLM and then tries hard to prove each one wrong before a person sees it. I built it for the AthenaPrep *AI Engineer – Retrieval & Evaluation* assignment.
 
-Work in progress. I fill in this README as the pieces land. Done so far: the validation core, retrieval, generation, every check wired into one pipeline with a CLI, and a review console for human labels. Still to come: the evaluation on a labelled batch, and the report.
+Work in progress. I fill in this README as the pieces land. Done so far: the validation core, retrieval, generation, every check wired into one pipeline with a CLI, and a review console for human labels. Still to come: human labels for the evaluation, and the report.
 
 ## How a question is made and checked
 
@@ -139,6 +139,43 @@ The part I care most about is **blind labelling**, which is on by default. If th
 
 It's a local, single-user tool, so there are no accounts. The API binds to 127.0.0.1 only, CORS allows only the Vite dev server, and the server checks the Host header. Without that last check, a web page could point its own domain at 127.0.0.1 (DNS rebinding) and post fake reviews from your browser. POST bodies are capped at 256 KB. A shared deployment would need real logins, because the reviewer name is just what the client sends.
 
+## Evaluation
+
+`qgen eval <batch>` writes [`samples/eval_results.json`](samples/eval_results.json) and a readable [`samples/eval_summary.md`](samples/eval_summary.md). The 30 questions themselves are in [`samples/questions.md`](samples/questions.md), with the pipeline's flags under each one, and in [`samples/questions.jsonl`](samples/questions.jsonl). The eval asks three separate questions, because each one needs a different source of truth.
+
+**1. Do the checks find faults that I know are there?** I took the 8 questions that auto-passed (I checked their keys by hand) and broke each one three ways. Then I ran the broken copies through the whole pipeline again:
+
+| fault | caught by the check meant for it | kept out of auto_pass | rejected outright |
+|---|---|---|---|
+| wrong key (next option, or TITA off by one) | 8/8 | 8/8 | 8/8 |
+| missing fact (a number the code uses, replaced with `k`) | 5/8 | 7/8 | 0/8 |
+| difficulty label two levels off the judge | 5/5 | 5/5 | 0/5 |
+| difficulty label one level off the judge | 0/3 | 0/3 | 0/3 |
+
+Wrong keys are the case the design is built around. The generator's code and the blind solver both disagree with the flipped key, so every one is rejected without a person.
+
+A missing fact is caught less often, and it's never a reject, since nothing proves the question is broken. Seven of eight still reach a person. The one that slipped through is instructive. In the circles question I hid the circumference, 22 cm, but 22 still appears in "use pi = 22/7". So the code check didn't see an invented number, the blind solver filled the gap with 22, and the ambiguity judge didn't notice the `k`. One coincidence fooled two checks at once.
+
+The difficulty rows test the decision rule more than the judge. The difficulty judge doesn't see the target level, so its verdict is the same as before. A label two levels away is always flagged. One level away is only a note, on purpose: CAT difficulty is fuzzy, and I'd rather not send every medium-or-hard disagreement to a person. Whether the judge itself is right needs human labels (below).
+
+**2. Where should the duplicate thresholds sit?** I probed the index with 20 AQuA problems and 8 bank questions, each altered four ways. The clean side is the 30 generated questions, each checked as itself.
+
+| probe | flagged | rejected |
+|---|---|---|
+| exact copy | 28/28 | 28/28 |
+| same text, new numbers | 27/28 | 25/28 |
+| reworded by the LLM | 18/28 | 0/28 |
+| reworded and new numbers | 8/28 | 0/28 |
+| generated questions ("clean") | 9/30 | 1/30 |
+
+Copies and renumbered copies are handled. A rewording that also changes the numbers mostly isn't, because embeddings (bge-small) and token overlap both lose it. The threshold sweep in the summary has no clean break: dropping the similar-cosine threshold from 0.88 to 0.86 raises recall from 72% to 82%, at the cost of one more flag on the clean side.
+
+The more useful finding is that the clean side isn't clean. When I read the 9 flagged generated questions, six are an AQuA problem with new numbers: two workers on a job, HCF/LCM, "45% of a number added to 110", f(x), a line through the origin, and a committee of at least 3 men. Only the first is close enough to reject; the rest get a warning. The generator is shown three AQuA exemplars per question and sometimes just reuses one's setup. That's a generation problem to fix at the source, for example by telling it not to reuse an exemplar's scenario, or by retrieving exemplars that are less close. So I left the thresholds where they are until the human labels say which of those 9 are real duplicates. The next improvement to the check itself is to measure text overlap with the numbers masked out, so a renumbered template scores like a copy.
+
+**3. Does the pipeline agree with a person?** This needs my labels from the review console: key correct, ambiguous, true difficulty and explanation score for all 30, done blind. `qgen eval` then reports key accuracy before and after filtering, precision and recall per check, weighted kappa for the difficulty judge, and any escapes: questions that auto-passed but that a person rejected. This part is still pending.
+
+**Solution code.** Of the 29 questions that got past the structural check, the generator's code was usable evidence on 23. The blind solver's was usable on 18. The biggest single cost is a sandbox rule I chose: sympy's string parser runs `eval` on its input, so it's blocked. That costs 4 generator solutions and 5 blind ones. It's a trade I'd keep; the prompt could steer the model towards building expressions with `symbols()` instead.
+
 ## What the first real batches showed
 
 I ran the 30-question plan twice on `gemini-3.5-flash-lite`. It's the model whose free quota covers a full batch; Gemini 2.5 Flash is closed to new keys, and 3.5-flash and 3.7-flash ran out after three questions. The first run found problems in my pipeline as much as in the questions.
@@ -163,7 +200,7 @@ What I fixed along the way:
 - **Missing imports.** Nine solutions used `math`, `Fraction` or `lcm` without importing them. The pipeline now puts a fixed block of allowlisted imports in front of each solution. The stored code stays exactly as written.
 - **Quota.** A used-up daily quota used to be retried 169 times. Now the batch stops at once, keeps its work, and tells you to rerun; finished calls are cached.
 
-Most of what is left in review is fair: a blind solver that disagrees, an explanation that wanders ("wait, let me recompute"), questions close to an AQuA problem, and solutions that use sympy's string parser, which the sandbox blocks on purpose. Labelling those 15 by hand is the next step.
+Most of what is left in review is fair: a blind solver that disagrees, an explanation that wanders ("wait, let me recompute"), questions close to an AQuA problem, and solutions that use sympy's string parser, which the sandbox blocks on purpose. The evaluation below measures how well each check works.
 
 ## Setup
 
@@ -199,6 +236,8 @@ qgen ingest                 # downloads AQuA-RAT (~3.5k problems) and builds the
 qgen generate --n 30        # writes backend/var/runs/batch-n30-seed7.jsonl
 qgen validate <batch.jsonl> # re-runs every check on an earlier batch
 qgen load <batch.jsonl>     # puts a validated batch in the review database
+qgen eval <batch.jsonl>     # seeded faults, duplicate probes, human-label agreement -> samples/
+qgen export <batch.jsonl>   # the batch as samples/questions.jsonl and questions.md
 qgen serve                  # review API on http://127.0.0.1:8000 (docs at /api/docs)
 ```
 
@@ -231,6 +270,7 @@ The tests use a scripted fake LLM, so they need no key and make no network calls
 - The generator, the blind solver and the judges are all the same model family, so their mistakes can line up. The sandboxed solution code is the one signal that doesn't come from the model, which is why the answer-key check keeps it separate.
 - `qgen ingest` rebuilds the index in place. An interrupted ingest that leaves it empty is caught and refused, but one interrupted halfway leaves a partial index.
 - Solution code written in the same call as the key is not independent of it; the foreign-number check only catches the obvious cases. Derived constants (e.g. 106 from (2*108 - 4)/2) are flagged too, which sends a few fine questions to review.
-- The duplicate thresholds come from a handful of probes. They haven't been tuned on a proper set yet.
+- The duplicate check misses a rewording that also changes the numbers (8/28 caught), and the generator sometimes reuses an exemplar's setup with new numbers. See the evaluation section.
+- The seeded-fault sets are small (8 base questions), so one miss moves a rate by 12 points. The counts are always shown next to the rates for that reason.
 - On the free tier, Google may use the prompts. Everything sent is public material.
 - The console shows LaTeX in stems (`\frac{25}{4}`) as raw text. The model uses it now and then, and it's readable, so I haven't added a maths renderer.

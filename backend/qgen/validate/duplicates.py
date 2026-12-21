@@ -12,8 +12,12 @@ Two signals, because neither works alone. Measured on the real index:
 Cosine can't separate a paraphrase (0.93) from a genuinely different question
 (0.92) and misses number-swapped clones (0.86). Text overlap catches the
 clones. So: near-copies are rejected; anything merely similar goes to a person
-with the matching question attached. These thresholds are starting values,
-to be tuned in the eval on seeded paraphrases.
+with the matching question attached.
+
+`qgen eval` probes these thresholds with copies, renumbered copies and LLM
+rewordings (samples/eval_summary.md). Copies and renumbered copies are caught;
+a rewording that also changes the numbers mostly isn't, and no cosine
+threshold fixes that without flagging many genuinely different questions.
 """
 
 from typing import Protocol
