@@ -2,7 +2,7 @@
 
 This is a prototype that writes CAT-style Quantitative Aptitude questions with an LLM and then tries hard to prove each one wrong before a person sees it. I built it for the AthenaPrep *AI Engineer – Retrieval & Evaluation* assignment.
 
-Work in progress. I fill in this README as the pieces land. Done so far: the validation core, retrieval, generation, every check wired into one pipeline with a CLI, and a review console for human labels. Still to come: human labels for the evaluation, and the report.
+Done so far: the validation core, retrieval, generation, every check wired into one pipeline with a CLI, a review console for human labels, seeded-fault and duplicate-probe evaluation, and the final report ([docs/report.md](docs/report.md), PDF: [docs/AthenaPrep_Report.pdf](docs/AthenaPrep_Report.pdf)). Still to come: my blind human labels for all 30 questions, then a rerun of `qgen eval` to measure pipeline–human agreement (see the report, Section 8).
 
 ## How a question is made and checked
 
