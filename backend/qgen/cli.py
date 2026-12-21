@@ -131,6 +131,74 @@ def validate(
     _write_outcomes(out, outcomes())
 
 
+@app.command("eval")
+def evaluate_batch(
+    source: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    out_dir: Annotated[Path, typer.Option(help="Where results go.")] = REPO_ROOT / "samples",
+    references: Annotated[int, typer.Option(min=1, max=500, help="AQuA problems to probe.")] = 20,
+) -> None:
+    """Seeded faults, duplicate probes and agreement with human labels, for one batch."""
+    from qgen.eval.report import render
+    from qgen.eval.run import evaluate
+    from qgen.llm import QuotaExhaustedError
+
+    settings = _settings()
+    batch = _read_validated(source)
+    labelled = _labelled(settings, batch)
+    try:
+        results = evaluate(
+            batch,
+            _llm(settings),
+            _index(settings),
+            labelled,
+            n_reference=references,
+            progress=typer.echo,
+        )
+    except QuotaExhaustedError as error:
+        _exit(f"{error}\nFinished calls are cached; rerun the same command later to carry on.")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "eval_results.json").write_text(json.dumps(results, indent=2) + "\n")
+    (out_dir / "eval_summary.md").write_text(render(results))
+    typer.echo(
+        f"wrote {out_dir / 'eval_results.json'} and eval_summary.md ({len(labelled)} labelled)"
+    )
+
+
+def _read_validated(source: Path) -> list:
+    from qgen.schemas import GeneratedQuestion, ValidationReport
+
+    batch = []
+    for line in source.read_text(encoding="utf-8").splitlines():
+        record = json.loads(line) if line.strip() else {}
+        if record.get("question") and record.get("report"):
+            batch.append(
+                (
+                    GeneratedQuestion.model_validate(record["question"]),
+                    ValidationReport.model_validate(record["report"]),
+                )
+            )
+    if not batch:
+        _exit(f"{source.name} has no validated questions.")
+    return batch
+
+
+def _labelled(settings: Settings, batch: list) -> list:
+    """The latest human review of each question in the batch, if it has one."""
+    from qgen.eval.human import Labelled
+    from qgen.store import QuestionNotFound
+
+    store = _store(settings)
+    labelled = []
+    for question, report in batch:
+        try:
+            review = store.get_question(question.id).latest_review
+        except QuestionNotFound:
+            continue
+        if review is not None:
+            labelled.append(Labelled(question=question, report=report, review=review))
+    return labelled
+
+
 @app.command()
 def load(
     source: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],

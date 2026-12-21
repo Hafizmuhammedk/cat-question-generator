@@ -127,3 +127,39 @@ def test_load_puts_a_batch_in_the_review_database(env, tmp_path):
     from qgen.store import Store
 
     assert Store(tmp_path / "qgen.db").list_questions().total == 2
+
+
+def test_eval_writes_results_and_reads_human_labels(env, tmp_path):
+    from qgen.schemas import Difficulty, ReasonCode, ReviewAction, ReviewIn
+    from qgen.store import Store
+    from tests.test_eval_run import FakeIndex
+    from tests.test_eval_run import llm as eval_llm
+
+    _fake_backends(env)
+    batch = tmp_path / "batch.jsonl"
+    runner.invoke(cli.app, ["generate", "--n", "2", "--seed", "1", "--out", str(batch)])
+    runner.invoke(cli.app, ["load", str(batch)])
+    store = Store(tmp_path / "qgen.db")
+    first = store.list_questions().items[0].id
+    store.add_review(
+        first,
+        ReviewIn(
+            action=ReviewAction.APPROVE,
+            reason=ReasonCode.OK,
+            key_correct=True,
+            ambiguous=False,
+            true_difficulty=Difficulty.EASY,
+            explanation_score=4,
+        ),
+    )
+
+    env.setattr(cli, "_llm", lambda settings: eval_llm())
+    env.setattr(cli, "_index", lambda settings: FakeIndex(reference={"aqua-1": "A train 120 m."}))
+    out = tmp_path / "samples"
+    result = runner.invoke(
+        cli.app, ["eval", str(batch), "--out-dir", str(out), "--references", "1"]
+    )
+    assert result.exit_code == 0, result.output
+    results = json.loads((out / "eval_results.json").read_text())
+    assert results["human"]["labelled"] == 1
+    assert "## Seeded faults" in (out / "eval_summary.md").read_text()
