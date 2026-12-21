@@ -164,6 +164,21 @@ def evaluate_batch(
     )
 
 
+@app.command()
+def export(
+    source: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    out_dir: Annotated[Path, typer.Option(help="Where the samples go.")] = REPO_ROOT / "samples",
+) -> None:
+    """Copy a validated batch into samples/ as questions.jsonl plus a readable questions.md."""
+    from qgen.export import render_questions
+
+    batch = _read_validated(source)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "questions.jsonl").write_text(source.read_text(encoding="utf-8"))
+    (out_dir / "questions.md").write_text(render_questions(batch))
+    typer.echo(f"wrote {len(batch)} questions to {out_dir}")
+
+
 def _read_validated(source: Path) -> list:
     from qgen.schemas import GeneratedQuestion, ValidationReport
 
