@@ -6,6 +6,7 @@ from qgen.eval.run import (
     Fault,
     Paraphrase,
     Probe,
+    code_outcome,
     duplicate_cases,
     evaluate,
     seeded_faults,
@@ -117,3 +118,17 @@ def test_evaluate_produces_plain_json():
     assert result["batch"]["decisions"]["auto_pass"] == 1
     assert result["human"] == {"labelled": 0}
     assert '"wrong_key"' in text
+
+
+def test_code_outcomes_name_the_reason_code_was_not_usable():
+    assert code_outcome(25.0, None, []) == "usable"
+    assert code_outcome(25.0, None, [315]) == "invented_numbers"
+    assert (
+        code_outcome(None, "blocked: import of os is not allowed", None) == "blocked_by_allowlist"
+    )
+    assert code_outcome(None, "blocked: syntax error: invalid syntax", None) == "syntax_error"
+    assert code_outcome(
+        None, "RuntimeError: sympy string parsing and lambdify are disabled", None
+    ) == ("sympy_parsing_disabled")
+    assert code_outcome(None, "ZeroDivisionError: division by zero", None) == "runtime_error"
+    assert code_outcome(None, None, None) == "no_code"

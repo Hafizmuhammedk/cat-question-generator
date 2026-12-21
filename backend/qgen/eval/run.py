@@ -252,6 +252,43 @@ def threshold_sweep(cases: Sequence[DuplicateCase], thresholds=SWEEP) -> list[di
     return rows
 
 
+# --- solution code ---
+
+
+def code_outcome(value: object, error: str | None, foreign: Sequence | None) -> str:
+    """Why a piece of solution code could or couldn't be used as evidence."""
+    if error is None:
+        if value is None:
+            return "no_code"
+        return "invented_numbers" if foreign else "usable"
+    if "syntax error" in error:
+        return "syntax_error"
+    if error.startswith("blocked:"):
+        return "blocked_by_allowlist"
+    if "string parsing" in error:
+        return "sympy_parsing_disabled"
+    if "timed out" in error or "memory" in error:
+        return "resource_limit"
+    return "runtime_error"
+
+
+def code_outcomes(batch: Sequence[tuple[GeneratedQuestion, ValidationReport]]) -> dict:
+    """Tally code outcomes for the generator's solution and the blind solver's, per question."""
+    tallies: dict[str, dict[str, int]] = {"generator": {}, "blind": {}}
+    for _, report in batch:
+        evidence = next((r.evidence for r in report.results if r.check == "answer_key"), None)
+        if evidence is None:  # stopped at the structural check, no code was run
+            continue
+        for side, prefix in (("generator", "code"), ("blind", "blind_code")):
+            outcome = code_outcome(
+                evidence.get(f"{prefix}_value"),
+                evidence.get(f"{prefix}_error"),
+                evidence.get(f"{prefix}_foreign_numbers"),
+            )
+            tallies[side][outcome] = tallies[side].get(outcome, 0) + 1
+    return tallies
+
+
 # --- everything ---
 
 
@@ -279,6 +316,7 @@ def evaluate(
                 "questions": len(batch),
                 "decisions": {d.value: decisions.count(d.value) for d in Decision},
             },
+            "solution_code": code_outcomes(batch),
             "seeded_faults": {
                 "base_questions": [q.id for q, _ in passed],
                 "summary": summarise_seeded(seeded),
