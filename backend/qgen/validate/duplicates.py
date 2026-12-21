@@ -37,10 +37,16 @@ class SimilarityLookup(Protocol):
     def nearest(self, text: str, k: int = 3) -> list[Match]: ...
 
 
-def check_duplicates(question: GeneratedQuestion, lookup: SimilarityLookup) -> CheckResult:
+def score_neighbours(
+    question: GeneratedQuestion, lookup: SimilarityLookup
+) -> list[tuple[Match, float]]:
+    """The closest stored questions, other than this one, each with its text overlap."""
     neighbours = [m for m in lookup.nearest(question.stem, k=NEIGHBOURS + 1) if m.id != question.id]
-    scored = [(m, fuzz.token_set_ratio(question.stem, m.text) / 100) for m in neighbours]
-    scored = scored[:NEIGHBOURS]
+    return [(m, fuzz.token_set_ratio(question.stem, m.text) / 100) for m in neighbours][:NEIGHBOURS]
+
+
+def check_duplicates(question: GeneratedQuestion, lookup: SimilarityLookup) -> CheckResult:
+    scored = score_neighbours(question, lookup)
 
     evidence = {
         "matches": [
@@ -55,7 +61,7 @@ def check_duplicates(question: GeneratedQuestion, lookup: SimilarityLookup) -> C
         ]
     }
 
-    copies = [(m, o) for m, o in scored if _is_copy(m.similarity, o)]
+    copies = [(m, o) for m, o in scored if is_copy(m.similarity, o)]
     if copies:
         m, overlap = copies[0]
         flag = Flag(
@@ -66,7 +72,7 @@ def check_duplicates(question: GeneratedQuestion, lookup: SimilarityLookup) -> C
         )
         return CheckResult(check=CHECK, flags=(flag,), evidence=evidence)
 
-    similar = [(m, o) for m, o in scored if _is_similar(m.similarity, o)]
+    similar = [(m, o) for m, o in scored if is_similar(m.similarity, o)]
     if similar:
         m, overlap = similar[0]
         flag = Flag(
@@ -80,12 +86,12 @@ def check_duplicates(question: GeneratedQuestion, lookup: SimilarityLookup) -> C
     return CheckResult(check=CHECK, evidence=evidence)
 
 
-def _is_copy(cosine: float, overlap: float) -> bool:
+def is_copy(cosine: float, overlap: float) -> bool:
     return cosine >= EXACT_COSINE or (overlap >= CLONE_TEXT_OVERLAP and cosine >= CLONE_MIN_COSINE)
 
 
-def _is_similar(cosine: float, overlap: float) -> bool:
-    return cosine >= SIMILAR_COSINE or (
+def is_similar(cosine: float, overlap: float, similar_cosine: float = SIMILAR_COSINE) -> bool:
+    return cosine >= similar_cosine or (
         overlap >= SIMILAR_TEXT_OVERLAP and cosine >= CLONE_MIN_COSINE
     )
 

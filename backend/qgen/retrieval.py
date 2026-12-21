@@ -87,6 +87,11 @@ class ReferenceIndex:
         ]
         return sorted(hits, key=lambda match: match.similarity, reverse=True)[:k]
 
+    def reference_problems(self) -> list[tuple[str, str]]:
+        """Every AQuA problem in the index as (id, text), for building duplicate probes."""
+        found = self._reference.get(where={"source": "aqua_rat"}, include=["documents"])
+        return list(zip(found["ids"], found["documents"], strict=True))
+
     def add_to_bank(self, question_id: str, stem: str) -> None:
         self._bank.add_texts(texts=[stem], metadatas=[{"source": "bank"}], ids=[question_id])
 

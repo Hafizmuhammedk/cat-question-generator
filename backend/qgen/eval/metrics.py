@@ -72,9 +72,16 @@ def detection(predicted: Sequence[bool], actual: Sequence[bool]) -> Detection:
     )
 
 
-def confusion(pairs: Iterable[tuple[str, str]], labels: Sequence[str]) -> dict[str, dict[str, int]]:
-    """Counts as {row label: {column label: n}}; rows are the first item of each pair."""
-    table = {row: dict.fromkeys(labels, 0) for row in labels}
+def confusion(
+    pairs: Iterable[tuple[str, str]],
+    labels: Sequence[str],
+    columns: Sequence[str] | None = None,
+) -> dict[str, dict[str, int]]:
+    """Counts as {row label: {column label: n}}; rows are the first item of each pair.
+
+    Columns default to the row labels (a square table, rater against rater).
+    """
+    table = {row: dict.fromkeys(columns or labels, 0) for row in labels}
     for row, column in pairs:
         table[row][column] += 1
     return table
